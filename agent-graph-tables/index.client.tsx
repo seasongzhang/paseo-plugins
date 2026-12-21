@@ -25,23 +25,46 @@ import { getViewerEntry, registerFullScreenOpener } from "./client/viewer-store"
 import { pluginSettings } from "./shared/settings";
 
 export default function contribute(client: PluginClientContext) {
-  let upgradeMarkdownTables = true;
+  // Off until the daemon's settings answer: the schema default is true, and
+  // starting true would upgrade a plain table on the first message of a
+  // client whose saved setting is false (and could steal a ```ui reply before
+  // the answer lands). A failed read leaves tables to the host markdown.
+  let upgradeMarkdownTables = false;
   const settingsRead = settingsRpc(pluginSettings.id).read;
 
-  void client
-    .rpc(settingsRead, {})
-    .then((result) => {
-      if (result.status === "ready") {
-        const parsed = pluginSettings.schema.safeParse(result.values);
-        if (parsed.success) {
-          upgradeMarkdownTables = parsed.data.upgradeMarkdownTables;
+  const readSettings = () =>
+    client
+      .rpc(settingsRead, {})
+      .then((result) => {
+        if (result.status === "ready") {
+          const parsed = pluginSettings.schema.safeParse(result.values);
+          if (parsed.success) {
+            upgradeMarkdownTables = parsed.data.upgradeMarkdownTables;
+          }
         }
+        return undefined;
+      })
+      .catch(() => {
+        // Leave the current value if settings read fails before daemon sync
+      });
+
+  void readSettings();
+  // Settings changes from the Settings screen (or another client) arrive as a
+  // daemon push; without this, toggling the switch only took effect after a
+  // plugin reload.
+  const settingsObservation = client.paseo.observeEvents(["status.plugin_settings_changed"]);
+  const unsubscribeSettings = settingsObservation.subscribe({
+    snapshot() {
+      void readSettings();
+    },
+    update(message) {
+      if (message.type !== "status") return;
+      const payload = message.payload;
+      if (payload.status === "plugin_settings_changed" && payload.settingsId === pluginSettings.id) {
+        void readSettings();
       }
-      return undefined;
-    })
-    .catch(() => {
-      // Keep default true if settings read fails before daemon sync
-    });
+    },
+  });
 
   client.addTimelineTransformer({
     id: "assistant-views",
@@ -134,6 +157,8 @@ export default function contribute(client: PluginClientContext) {
   });
 
   return () => {
+    unsubscribeSettings();
+    void settingsObservation.release();
     registerFullScreenOpener(null);
   };
 }

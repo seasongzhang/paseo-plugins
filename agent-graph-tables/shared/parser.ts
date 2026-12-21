@@ -257,3 +257,50 @@ export function parseAssistantMessage(
   flushMarkdown();
   return { hasSpecialContent, segments };
 }
+
+
+const GENUI_FENCE_KINDS = new Set<string>(["ui", "app"]);
+
+/**
+ * Paseo hands an assistant_message to the first timeline transformer that
+ * claims it. `genui` owns messages carrying ```ui / ```app fences, so this
+ * plugin must yield when such a fence appears before any of its own view
+ * signals (a view fence or a standalone view token). Otherwise a reply that
+ * mixes a Markdown table (when upgradeMarkdownTables is on) or a view block
+ * with a ```ui card is claimed here and the card shows as a raw code block.
+ * When a reply has both kinds, the first fence decides the owner, independent
+ * of plugin load order.
+ */
+export function genuiClaimsBeforeGraphTables(text: string): boolean {
+  if (!text) return false;
+  const lines = text.split("\n");
+  let firstGenui: number | null = null;
+  let firstGraph: number | null = null;
+  let fence: { char: string; len: number } | null = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (fence) {
+      const closeMatch = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/);
+      if (closeMatch && closeMatch[1][0] === fence.char && closeMatch[1].length >= fence.len) {
+        fence = null;
+      }
+      continue;
+    }
+    const fenceMatch = line.match(FENCE_OPEN_RE);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      const info = fenceMatch[2].trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+      if (GENUI_FENCE_KINDS.has(info)) {
+        if (firstGenui === null) firstGenui = i;
+      } else if (VIEW_FENCE_KINDS.has(info)) {
+        if (firstGraph === null) firstGraph = i;
+      }
+      fence = { char: marker[0], len: marker.length };
+      continue;
+    }
+    if (firstGraph === null && TOKEN_LINE_RE.test(line.trim())) {
+      firstGraph = i;
+    }
+  }
+  return firstGenui !== null && (firstGraph === null || firstGenui < firstGraph);
+}

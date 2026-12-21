@@ -1,7 +1,7 @@
 import type { PluginTimelineData, PluginTimelineItem } from "@getpaseo/plugin";
 import type { PluginTimelineTransformerContribution } from "@getpaseo/plugin/client";
 import { z } from "zod";
-import { parseAssistantMessage, type MessageSegment } from "../shared/parser";
+import { genuiClaimsBeforeGraphTables, parseAssistantMessage, type MessageSegment } from "../shared/parser";
 
 export const markdownSegmentSchema = z.object({
   text: z.string(),
@@ -75,6 +75,10 @@ export function createAssistantTransformer(
   getUpgradeMarkdownTables: () => boolean = () => true,
 ): AssistantTransformer {
   return ({ item, phase }) => {
+    // A ```ui/```app reply belongs to genui when its fence comes first (or is
+    // the only fence kind): Paseo gives the message to one transformer only.
+    if (genuiClaimsBeforeGraphTables(item.text)) return;
+
     const parsed = parseAssistantMessage(item.text, phase);
     if (!parsed.hasSpecialContent) return;
 

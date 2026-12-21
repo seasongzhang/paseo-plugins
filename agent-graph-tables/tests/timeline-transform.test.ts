@@ -191,6 +191,70 @@ describe("timeline transformers", () => {
     expect(res?.items.map((i) => i.kind)).toEqual(["gt-markdown", "gt-view"]);
   });
 
+  it("yields replies to genui when a ```ui/```app fence comes first, even with Markdown tables", () => {
+    const transform = createAssistantTransformer(() => true);
+    const mdTable = "| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |";
+    const ui = "```ui\nCard(\"x\", [Text(\"hi\")])\n```";
+
+    // The original conflict: GFM table + ui card, upgrade enabled.
+    expect(
+      transform({
+        phase: "complete",
+        item: { type: "assistant_message", text: `${mdTable}\n\n${ui}` },
+      }),
+    ).toBeUndefined();
+
+    // genui fence only.
+    expect(
+      transform({ phase: "complete", item: { type: "assistant_message", text: `Intro\n${ui}` } }),
+    ).toBeUndefined();
+
+    // genui fence before a paseo-view fence: genui owns the whole message.
+    const view = "```paseo-view\n{\"type\":\"stats\",\"items\":[{\"label\":\"N\",\"value\":1}]}\n```";
+    expect(
+      transform({
+        phase: "complete",
+        item: { type: "assistant_message", text: `${ui}\n\n${view}` },
+      }),
+    ).toBeUndefined();
+  });
+
+  it("keeps replies whose own view signal comes before a ```ui fence, and plain tables", () => {
+    const transform = createAssistantTransformer(() => true);
+    const ui = "```ui\nCard(\"x\", [Text(\"hi\")])\n```";
+    const view = "```paseo-view\n{\"type\":\"stats\",\"items\":[{\"label\":\"N\",\"value\":1}]}\n```";
+
+    const viewFirst = transform({
+      phase: "complete",
+      item: { type: "assistant_message", text: `${view}\n\n${ui}` },
+    });
+    expect(viewFirst?.items.map((i) => i.kind)).toEqual(["gt-view", "gt-markdown"]);
+
+    const tokenFirst = transform({
+      phase: "complete",
+      item: { type: "assistant_message", text: `<<paseo-view:v_1>>\n${ui}` },
+    });
+    expect(tokenFirst?.items.map((i) => i.kind)).toEqual(["gt-view", "gt-markdown"]);
+
+    // A ```ui fence inside a code sample is not a genui fence.
+    const mdTable = "| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |";
+    const fenced = "```md\n```ui\nCard(\"x\", [])\n```\n```";
+    const plain = transform({
+      phase: "complete",
+      item: { type: "assistant_message", text: `${mdTable}\n\n${fenced}` },
+    });
+    expect(plain?.items.map((i) => i.kind)).toEqual(["gt-view", "gt-markdown"]);
+  });
+
+  it("yields a fenced reply to genui even when the table upgrade is off", () => {
+    const transform = createAssistantTransformer(() => false);
+    const mdTable = "| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |";
+    const ui = "```ui\nCard(\"x\", [Text(\"hi\")])\n```";
+    expect(
+      transform({ phase: "complete", item: { type: "assistant_message", text: `${mdTable}\n\n${ui}` } }),
+    ).toBeUndefined();
+  });
+
   it("compacts show_view tool calls and ignores other tools", () => {
     expect(
       transformShowViewToolCall({
@@ -283,6 +347,12 @@ describe("timeline transformers", () => {
     };
     const mockClient = {
       rpc: vi.fn().mockResolvedValue({ status: "ready", revision: "1", values: {} }),
+      paseo: {
+        observeEvents: vi.fn(() => ({
+          subscribe: vi.fn(() => () => {}),
+          release: vi.fn().mockResolvedValue(undefined),
+        })),
+      },
       openScreen: vi.fn(),
       addTimelineTransformer: vi.fn((c: { id: string }) => {
         calls.transformers.push(c.id);
