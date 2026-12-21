@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Run each plugin's manifest `build` commands inside this monorepo's subdirectories.
+
+Paseo directory-source install/reload does NOT run manifest build steps, so run this
+before `paseo plugin reload <id>`. Usage: scripts/build_plugins.py [plugin-id ...]
+"""
+import json
+import os
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def main() -> int:
+    wanted = set(sys.argv[1:])
+    found = 0
+    for name in sorted(os.listdir(ROOT)):
+        d = os.path.join(ROOT, name)
+        manifest = os.path.join(d, "paseo-plugin.json")
+        if not os.path.isfile(manifest):
+            continue
+        m = json.load(open(manifest, encoding="utf-8"))
+        pid = m.get("id", name)
+        if wanted and pid not in wanted and name not in wanted:
+            continue
+        found += 1
+        for cmd in m.get("build") or []:
+            print(f"[{pid}] $ {' '.join(cmd)}", flush=True)
+            r = subprocess.run(cmd, cwd=d)
+            if r.returncode != 0:
+                print(f"[{pid}] build FAILED (exit {r.returncode})", file=sys.stderr)
+                return r.returncode
+        else:
+            if not m.get("build"):
+                print(f"[{pid}] no build step")
+    if wanted and not found:
+        print("no matching plugin", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
