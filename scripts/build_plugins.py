@@ -25,15 +25,20 @@ def main() -> int:
         if wanted and pid not in wanted and name not in wanted:
             continue
         found += 1
-        for cmd in m.get("build") or []:
+        steps = m.get("build") or []
+        if any("build-client.mjs" in " ".join(c) for c in steps):
+            # Managed-install-only step: it writes index.client.ts, which shadows index.client.tsx
+            # in a directory-source checkout (Paseo compiles the source directly there).
+            steps = [c for c in steps if not ("build-client.mjs" in " ".join(c) and "--install" in c)]
+            print(f"[{pid}] (skipping build-client.mjs --install: directory source compiles from source)")
+        for cmd in steps:
             print(f"[{pid}] $ {' '.join(cmd)}", flush=True)
             r = subprocess.run(cmd, cwd=d)
             if r.returncode != 0:
                 print(f"[{pid}] build FAILED (exit {r.returncode})", file=sys.stderr)
                 return r.returncode
-        else:
-            if not m.get("build"):
-                print(f"[{pid}] no build step")
+        if not m.get("build"):
+            print(f"[{pid}] no build step")
     if wanted and not found:
         print("no matching plugin", file=sys.stderr)
         return 2
