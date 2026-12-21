@@ -12,6 +12,7 @@ import { insightStart, insightTokenizer } from "./insight";
 import { detailsStart, detailsTokenizer } from "./details";
 import { codexBlockStart, codexBlockTokenizer, codexInlineStart, codexInlineTokenizer } from "./codex";
 import { mentionBlockTokenizer, mentionInlineStart, mentionInlineTokenizer } from "./mention";
+import { cjkStrongTokenizer } from "./cjk-emphasis";
 
 /**
  * `$$ … $$` on its own lines: TeX shown as source (plan D6, no KaTeX). An
@@ -108,7 +109,7 @@ export const LEXER_OPTIONS: MarkedOptions = {
     renderers: {},
     childTokens: {},
     block: [mathTokenizer as never, insightTokenizer, detailsTokenizer as never, codexBlockTokenizer as never, mentionBlockTokenizer as never],
-    inline: [bareUrlTokenizer as never, singleTildeTokenizer as never, htmlBreakTokenizer as never, codexInlineTokenizer as never, mentionInlineTokenizer as never],
+    inline: [cjkStrongTokenizer as never, bareUrlTokenizer as never, singleTildeTokenizer as never, htmlBreakTokenizer as never, codexInlineTokenizer as never, mentionInlineTokenizer as never],
     startBlock: [mathStart, insightStart, detailsStart, codexBlockStart],
     startInline: [codexInlineStart, mentionInlineStart],
   },
@@ -119,7 +120,7 @@ const LITERAL_OPTIONS: MarkedOptions = {
   extensions: {
     renderers: {}, childTokens: {},
     block: [mathTokenizer as never, insightTokenizer, detailsTokenizer as never, mentionBlockTokenizer as never],
-    inline: [bareUrlTokenizer as never, singleTildeTokenizer as never, htmlBreakTokenizer as never, mentionInlineTokenizer as never],
+    inline: [cjkStrongTokenizer as never, bareUrlTokenizer as never, singleTildeTokenizer as never, htmlBreakTokenizer as never, mentionInlineTokenizer as never],
     startBlock: [mathStart, insightStart, detailsStart],
     startInline: [mentionInlineStart],
   },
