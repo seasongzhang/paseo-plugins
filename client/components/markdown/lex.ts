@@ -1,0 +1,206 @@
+/**
+ * marked, configured once for the whole engine, and the per-block lexer.
+ *
+ * Each block is lexed on its own (`blocks.ts` splits the message first), and
+ * the result is kept in an LRU keyed by the block's source: a finished block
+ * of a streaming reply, or the same snippet in another message, is never
+ * lexed twice. Pure module: no React.
+ */
+import { Lexer, type MarkedOptions, type Token, type TokenizerThis } from "../../vendor/marked";
+import { perfCount, perfOn } from "../../debug/perf";
+import { insightStart, insightTokenizer } from "./insight";
+import { detailsStart, detailsTokenizer } from "./details";
+import { codexBlockStart, codexBlockTokenizer, codexInlineStart, codexInlineTokenizer } from "./codex";
+import { mentionBlockTokenizer, mentionInlineStart, mentionInlineTokenizer } from "./mention";
+
+/**
+ * `$$ … $$` on its own lines: TeX shown as source (plan D6, no KaTeX). An
+ * unclosed run takes the rest of the input, like an unclosed fence, so a
+ * formula that is still streaming is a math block from its first character.
+ */
+export interface MathToken {
+  type: "math";
+  raw: string;
+  text: string;
+  closed: boolean;
+}
+
+const MATH_CLOSED_RE = /^ {0,3}\$\$([\s\S]*?)\$\$[ \t]*(?:\n+|$)/;
+const MATH_OPEN_RE = /^ {0,3}\$\$([\s\S]*)$/;
+const MATH_START_RE = /(?:^|\n) {0,3}\$\$/;
+
+function mathTokenizer(src: string): MathToken | undefined {
+  const closed = MATH_CLOSED_RE.exec(src);
+  if (closed !== null) {
+    return { type: "math", raw: closed[0], text: (closed[1] ?? "").trim(), closed: true };
+  }
+  const open = MATH_OPEN_RE.exec(src);
+  if (open !== null) {
+    return { type: "math", raw: open[0], text: (open[1] ?? "").trim(), closed: false };
+  }
+  return undefined;
+}
+
+/** Where a math block could interrupt a paragraph, so the paragraph stops there. */
+function mathStart(src: string): number | undefined {
+  const match = MATH_START_RE.exec(src);
+  if (match === null) return undefined;
+  return match[0].startsWith("\n") ? match.index + 1 : match.index;
+}
+
+const BARE_URL_START = /^(?:(?:https?|ftp):\/\/|www\.)/i;
+
+/**
+ * CJK and full-width punctuation: dashes, curly quotes, the ellipsis, the CJK
+ * symbols block (、。「」…) and the full-width forms (，：；！？（）…).
+ * A URL never contains these unencoded, but a Chinese sentence puts one right
+ * after a URL without a space.
+ */
+const WIDE_PUNCTUATION = /[\u2014\u2018-\u201f\u2026\u3000-\u303f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65]/;
+
+/**
+ * A bare URL that stops at CJK punctuation. GFM's extended autolink runs to
+ * the next space or `<`, so in `打开 http://a.io/x，然后看。` the link would take
+ * `，然后看。` too. Only the URL is cut: the rest goes back to the lexer, so its
+ * markdown still renders. CJK letters are left in the URL (`/wiki/中文`).
+ */
+export function bareUrlTokenizer(this: TokenizerThis, src: string): Token | undefined {
+  if (this.lexer.state.inLink || !BARE_URL_START.test(src)) return undefined;
+  const stop = src.search(WIDE_PUNCTUATION);
+  if (stop < 0) return undefined;
+  return this.lexer.options.tokenizer?.url(src.slice(0, stop)) ?? undefined;
+}
+
+/**
+ * Keep a lone `~` as literal text so numeric ranges such as `170~235ms에서 4~8ms`
+ * never turn the span between two single tildes into GFM strikethrough (#101).
+ * Explicit `~~deleted~~` still falls through to marked's `del` tokenizer, and
+ * inline code spans (`\`...\``) are already handled before or outside `~`.
+ */
+export function singleTildeTokenizer(src: string): Token | undefined {
+  if (src.startsWith("~") && src[1] !== "~") {
+    return { type: "text", raw: "~", text: "~" } as Token;
+  }
+  return undefined;
+}
+
+const HTML_BREAK_RE = /^<br\s*\/?>/i;
+
+/**
+ * HTML line breaks (`<br>`, `<br/>`, `<br />`, case-insensitive) inside inline
+ * prose — especially GFM table cells, where raw newlines cannot appear inside
+ * a cell. Other HTML tags stay literal text, matching Paseo's native Markdown
+ * renderer.
+ */
+export function htmlBreakTokenizer(src: string): Token | undefined {
+  const match = HTML_BREAK_RE.exec(src);
+  if (match === null) return undefined;
+  return { type: "br", raw: match[0] } as Token;
+}
+
+/**
+ * The options every lexer in the engine uses. Extensions are given in the
+ * shape `marked.use` would build, so no global marked instance is touched.
+ */
+export const LEXER_OPTIONS: MarkedOptions = {
+  gfm: true,
+  extensions: {
+    renderers: {},
+    childTokens: {},
+    block: [mathTokenizer as never, insightTokenizer, detailsTokenizer as never, codexBlockTokenizer as never, mentionBlockTokenizer as never],
+    inline: [bareUrlTokenizer as never, singleTildeTokenizer as never, htmlBreakTokenizer as never, codexInlineTokenizer as never, mentionInlineTokenizer as never],
+    startBlock: [mathStart, insightStart, detailsStart, codexBlockStart],
+    startInline: [codexInlineStart, mentionInlineStart],
+  },
+};
+
+const LITERAL_OPTIONS: MarkedOptions = {
+  ...LEXER_OPTIONS,
+  extensions: {
+    renderers: {}, childTokens: {},
+    block: [mathTokenizer as never, insightTokenizer, detailsTokenizer as never, mentionBlockTokenizer as never],
+    inline: [bareUrlTokenizer as never, singleTildeTokenizer as never, htmlBreakTokenizer as never, mentionInlineTokenizer as never],
+    startBlock: [mathStart, insightStart, detailsStart],
+    startInline: [mentionInlineStart],
+  },
+};
+/** Block-level tokens only: what the splitter needs, without inline work. */
+export function lexBlockTokens(markdown: string, codex = true): Token[] {
+  return new Lexer(codex ? LEXER_OPTIONS : LITERAL_OPTIONS).blockTokens(markdown);
+}
+
+const LRU_LIMIT = 500;
+const lru = new Map<string, Token[]>();
+
+/**
+ * Streaming tails, kept apart from the LRU. Each chunk makes a new tail that
+ * is never drawn again, so in the LRU they would push out finished blocks and
+ * hold hundreds of partial copies of the same paragraph (about 2.5 MB after
+ * `markdown-long`). A few slots cover the replies streaming at once and the
+ * probe's second read of the same tail.
+ */
+const TAIL_LIMIT = 8;
+const tails = new Map<string, Token[]>();
+
+/**
+ * The full token tree (block and inline) of one block's source. Callers must
+ * treat the result as read-only: it is shared by every block with this
+ * source. `open` marks the tail of a reply that is still streaming.
+ */
+export function lexBlock(raw: string, open = false, codex = true): Token[] {
+  const key = (codex ? "1" : "0") + raw;
+  const options = codex ? LEXER_OPTIONS : LITERAL_OPTIONS;
+  const hit = lru.get(key);
+  if (hit !== undefined) {
+    // Re-inserting moves the key to the young end of the insertion order.
+    lru.delete(key);
+    lru.set(key, hit);
+    return hit;
+  }
+  if (!open && perfOn()) perfCount("md.lexFinalMiss");
+  if (open) {
+    const tail = tails.get(key);
+    if (tail !== undefined) return tail;
+    const tokens: Token[] = Lexer.lex(raw, options);
+    tails.set(key, tokens);
+    if (tails.size > TAIL_LIMIT) {
+      const oldest = tails.keys().next().value;
+      if (oldest !== undefined) tails.delete(oldest);
+    }
+    return tokens;
+  }
+  const tokens: Token[] = Lexer.lex(raw, options);
+  lru.set(key, tokens);
+  while (lru.size > LRU_LIMIT) {
+    const oldest = lru.keys().next().value;
+    if (oldest === undefined) break;
+    lru.delete(oldest);
+  }
+  return tokens;
+}
+
+/** The kind a reader sees for a block: its first token that is not blank space. */
+export function blockKind(tokens: readonly Token[]): string {
+  for (const token of tokens) {
+    if (token.type !== "space" && token.type !== "def") return token.type;
+  }
+  return "empty";
+}
+
+const WARM_UP_SAMPLE =
+  "# a\n\nb **c** *d* ~~e~~ `f` [g](https://h.io) www.i.io\n\n- j\n  - [x] k\n\n1. l\n\n> m\n\n" +
+  "| n | o |\n| :- | -: |\n| 1 | 2 |\n\n```ts\nconst p = 1;\n```\n\n$$\nq\n$$\n";
+
+/**
+ * Runs the lexer once over every construct, outside any render. The first
+ * lex in a fresh runtime compiles marked's expressions, which would otherwise
+ * land on the first reply's commit. Nothing is cached.
+ */
+export function warmLexer(): void {
+  Lexer.lex(WARM_UP_SAMPLE, LEXER_OPTIONS);
+}
+
+/** Test seam: the LRU's current size. */
+export function lexCacheSize(): number {
+  return lru.size;
+}
