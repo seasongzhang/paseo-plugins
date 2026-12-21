@@ -62,6 +62,6 @@ git subtree pull --prefix=<subdir> upstream-<name> main --squash -m "merge upstr
    paseo plugin reload <id>
    paseo plugin ls --json   # status=running
    ```
-6. **双机同步**：`git push origin main`；另一机 `git pull` + 同样 build + reload。确保 GitHub、本机、miniclaw 三处一致。
+6. **双机同步**：`git push origin main`；另一机 `git pull` + `git remote add upstream-<id> <上游仓库 URL>`（remote 是各自 clone 的本地配置，不会随 push/pull 传播；否则 `compare` 识别不到该插件是 fork）+ 同样 build + reload。确保 GitHub、本机、miniclaw 三处一致。
 7. **巡检**：`check_paseo_plugins.py --mode compare` 会自动按目录名 `upstream-<id>` 识别 fork；如需比较该插件的关键设置，把 `<id>` 加入 `SETTINGS_COMPARED_IDS`。
 8. **首次提交前**：给新 fork 的本地改动单独 commit，合并上游始终用 `git subtree pull --prefix=<id> upstream-<id> <ref> --squash`，不要直接 `paseo plugin update`（目录源会被跳过）。
