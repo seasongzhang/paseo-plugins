@@ -1,0 +1,24 @@
+# 本地改动（相对上游）
+
+> 修复上游兼容性问题时直接改这里；每次合并上游（`git subtree pull`）后核对以下改动是否仍需保留，上游已修复的条目就删除。
+
+## agent-graph-tables
+
+- **让位 genui（2026-12-21）**：`shared/parser.ts` 新增 `genuiClaimsBeforeGraphTables()`；`client/timeline-transform.ts` 在回复的 ```ui/```app 围栏出现在任何本插件 view 围栏 / view token 之前时直接 `return`（即使是 Markdown 表格自动升级开启的消息也交给 genui）。解决 `Agent Graph & Tables` 抢占含 ```ui 卡片的回复、把卡片显示成源码的问题。
+- **设置热更新（2026-12-21）**：`index.client.tsx` 通过 `client.paseo.observeEvents(["status.plugin_settings_changed"])` 监听设置变更并重新读取 `upgradeMarkdownTables`；读取返回前先按 `false` 处理，避免关闭该设置时启动瞬间误升级。切换开关不再需要手动 `paseo plugin reload`。
+- 测试：`tests/timeline-transform.test.ts` 新增围栏先后顺序与设置相关用例。
+
+## genui
+
+- **让位 agent-graph-tables（2026-12-21）**：`shared/segment.ts` 新增 `graphTablesClaimsFirst()`；当 `paseo-view` / `beluga-view` / `paseo-graph` / `beluga-graph` 围栏或独立 `<<paseo-view:…>>` token 出现在首个 ```ui/```app 围栏之前时，`splitTimelineMessage` 返回 `undefined`。两条回复混放时由**第一个围栏**决定归属，不依赖插件加载顺序。
+- 测试：`shared/genui.test.ts` 新增先后顺序用例。
+
+## better-paseo
+
+- **CJK 加粗修复（2026-12-21）**：新增 `client/components/markdown/cjk-emphasis.ts` 的 `cjkStrongTokenizer`，并在 `client/components/markdown/lex.ts` 的 inline 扩展首位注册。CommonMark 在结束 `**` 前是标点、后紧跟文字（如 `**滨江铂金岛最突出。**安全触板`）时不会闭合强调；该 tokenizer 只在「前是标点 + 后是 CJK 字母」这一 case 下补上闭合（`__` 同理），ASCII 与普通强调仍走 marked 原规则。
+- 测试：`test/unit/markdown-cjk-strong.test.ts`（10 个用例）；`markdown-*` 全部 40 个单测通过。
+
+## 说明
+
+- 这些插件以**目录源**安装（`~/.paseo/config.json` 的 `plugins.<id>.path` 指向本仓库子目录），`paseo plugin update` 不会更新它们；改完 `paseo plugin reload <id>`（先 miniclaw 再 SMEC23-0004）。
+- 相关运行配置（2026-12-21 已同步双机）：`upgradeMarkdownTables: true`（修复后重新开启）；`appendSystemPrompt` 的可视化分工说明已更新为不再禁用普通 Markdown 表格自动升级。

@@ -12,7 +12,7 @@ Paseo 通过 **目录源（directory source）** 直接加载这里的子目录�
 | `agent-graph-tables/` | agent-graph-tables | https://github.com/zminds/paseo-plugin-graph-tables | `upstream-agent-graph-tables` |
 | `better-paseo/` | better-paseo | https://github.com/RoundRedDot/better-paseo | `upstream-better-paseo` |
 
-当前已合并的上游版本记录在 [UPSTREAM.md](UPSTREAM.md)。
+当前已合并的上游版本记录在 [UPSTREAM.md](UPSTREAM.md)，我们相对上游的本地改动记录在 [LOCAL-CHANGES.md](LOCAL-CHANGES.md)。
 
 ## 安装（每台机器一次）
 
