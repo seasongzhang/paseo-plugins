@@ -24,7 +24,7 @@ paseo plugin install /Users/seasong/workspace/config_0024_miniclaw/paseo/paseo-p
 ```
 
 目录源插件的 `paseo plugin update` 会被跳过；代码更新后用 `paseo plugin reload <id>` 生效。
-目录源安装/reload **不会**自动运行 manifest 的 `build`，需要先执行 `scripts/build-plugins.sh`。
+目录源安装/reload **不会**自动运行 manifest 的 `build`，首次或依赖变更后先执行 `./scripts/build_plugins.py`（会跑 `npm ci --ignore-scripts`，保留 devDependencies——目录源直接编译源码，需要 `@getpaseo/client` 等类型依赖；并跳过 `build-client.mjs --install`，它会生成遮蔽源码的 `index.client.ts`）。
 
 ## 日常流程
 

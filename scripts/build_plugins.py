@@ -32,6 +32,10 @@ def main() -> int:
             steps = [c for c in steps if not ("build-client.mjs" in " ".join(c) and "--install" in c)]
             print(f"[{pid}] (skipping build-client.mjs --install: directory source compiles from source)")
         for cmd in steps:
+            # Directory-source mode compiles the client from source and resolves type
+            # imports from devDependencies (better-paseo imports @getpaseo/client), so
+            # install dev dependencies too: drop --omit=dev from npm ci.
+            cmd = [a for a in cmd if a != "--omit=dev"]
             print(f"[{pid}] $ {' '.join(cmd)}", flush=True)
             r = subprocess.run(cmd, cwd=d)
             if r.returncode != 0:
