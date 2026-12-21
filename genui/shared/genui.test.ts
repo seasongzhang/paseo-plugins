@@ -184,6 +184,25 @@ describe("paseo-plugin-genui core, instructions, and gallery", () => {
     expect(streamCompile.program).not.toBeNull();
   });
 
+  it("yields to agent-graph-tables when its view fence or token comes first", () => {
+    const ui = "```ui\nCard(\"x\", [Text(\"hi\")])\n```";
+    const view = "```paseo-view\n{\"type\":\"stats\",\"items\":[{\"label\":\"N\",\"value\":1}]}\n```";
+    const graph = "```paseo-graph\n{\"title\":\"G\",\"nodes\":[]}\n```";
+
+    expect(splitTimelineMessage(`${view}\n\n${ui}`, "complete")).toBeUndefined();
+    expect(splitTimelineMessage(`${graph}\n\n${ui}`, "complete")).toBeUndefined();
+    expect(splitTimelineMessage(`Intro\n<<paseo-view:v_1>>\n${ui}`, "complete")).toBeUndefined();
+
+    // genui fence first: genui owns the reply, even with a later view fence.
+    const uiFirst = splitTimelineMessage(`${ui}\n\n${view}`, "complete");
+    expect(uiFirst?.items[0]).toMatchObject({ kind: "genui-block" });
+
+    // A Markdown table before a ```ui fence is not a graph-tables signal.
+    const mdTable = "| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |";
+    const tableThenUi = splitTimelineMessage(`${mdTable}\n\n${ui}`, "complete");
+    expect(tableThenUi?.items.some((item) => item.kind === "genui-block")).toBe(true);
+  });
+
   it("renders replies containing ui and app blocks to plain markdown", async () => {
     const reply = [
       "Summary sentence.",
