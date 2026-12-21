@@ -38,3 +38,29 @@ git subtree pull --prefix=<subdir> upstream-<name> main --squash -m "merge upstr
 
 冲突在对应子目录内解决；验证后 push 到 `origin`（git@github.com:seasongzhang/paseo-plugins.git），
 另一台机器 `git pull` 后 build + reload。每次合并后更新 `UPSTREAM.md`。
+
+## 纳入新的插件（把更多插件纳入本管理体系）
+
+目前纳入 4 个：`genui`、`paseo-chat-polish`、`agent-graph-tables`、`better-paseo`。新插件按以下步骤纳入（子目录名 = 插件 ID）：
+
+1. **确认上游与基准版本**：找到上游 Git 仓库；以当前两台机器已安装（或指定）的版本/commit 为起点。
+2. **导入子目录**：
+   ```bash
+   git remote add upstream-<id> git@github.com:<owner>/<repo>.git
+   git fetch upstream-<id> main
+   git subtree add --prefix=<id> upstream-<id> <commit-sha> --squash
+   ```
+3. **登记**：更新 `README.md` 表格、`UPSTREAM.md`（版本 + 已合并上游 commit）、新建/更新 `LOCAL-CHANGES.md` 对应小节。
+4. **依赖/构建**：若 manifest 有 `build`，执行 `./scripts/build_plugins.py <id>`（自动保留 devDependencies、跳过 `build-client.mjs --install`）；无 build 则跳过。按需跑 `npm ci --ignore-scripts`、`npm run typecheck` / 插件自带测试。
+5. **切换 Paseo 安装源（先 miniclaw 基准端，再 SMEC23-0004）**：
+   ```bash
+   cp -Rp ~/.paseo/plugin-settings/<id> ~/.paseo/backups/<id>-settings-$(date +%Y%m%d)  # 没有则跳过
+   paseo plugin remove <id>
+   paseo plugin install /Users/seasong/workspace/config_0024_miniclaw/paseo/paseo-plugins/<id>
+   # 还原 plugin-settings/<id>（remove 会删掉它）
+   paseo plugin reload <id>
+   paseo plugin ls --json   # status=running
+   ```
+6. **双机同步**：`git push origin main`；另一机 `git pull` + 同样 build + reload。确保 GitHub、本机、miniclaw 三处一致。
+7. **巡检**：`check_paseo_plugins.py --mode compare` 会自动按目录名 `upstream-<id>` 识别 fork；如需比较该插件的关键设置，把 `<id>` 加入 `SETTINGS_COMPARED_IDS`。
+8. **首次提交前**：给新 fork 的本地改动单独 commit，合并上游始终用 `git subtree pull --prefix=<id> upstream-<id> <ref> --squash`，不要直接 `paseo plugin update`（目录源会被跳过）。
