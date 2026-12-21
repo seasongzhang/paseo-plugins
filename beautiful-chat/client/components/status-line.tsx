@@ -107,7 +107,7 @@ export function StatusLine({
   return (
     <View style={styles.container}>
       <Glyph name={TONE_GLYPH[data.source] ?? "Sparkles"} size={13} color={tone} />
-      <Text selectable style={styles.title} numberOfLines={1}>
+      <Text style={styles.title} numberOfLines={1}>
         {title}
       </Text>
       {data.chips.length > 0 ? (
@@ -123,7 +123,7 @@ export function StatusLine({
         </View>
       ) : null}
       {data.text ? (
-        <Text selectable style={styles.detail} numberOfLines={1}>
+        <Text style={styles.detail} numberOfLines={1}>
           {data.text}
         </Text>
       ) : null}

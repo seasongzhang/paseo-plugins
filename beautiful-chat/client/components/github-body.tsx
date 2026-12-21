@@ -128,7 +128,7 @@ export function GitHubBody({ data, tokens, running }: GitHubBodyProps) {
 
       {data.rows?.map((row) => (
         <View key={`${row.label}:${row.value}`} style={styles.row}>
-          <Text selectable style={styles.label} numberOfLines={1}>
+          <Text style={styles.label} numberOfLines={1}>
             {row.label}
           </Text>
           <View style={styles.spacer} />

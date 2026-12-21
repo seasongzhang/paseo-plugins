@@ -544,7 +544,8 @@ export function SyntaxHighlightBlock({
           borderRadius: radius.card,
           borderWidth: 1,
           borderColor: tokens.borderSubtle,
-          ...tokens.boxShadow,
+          // Blocks sit inside a card body; keep the nested shadow on web only.
+          ...(Platform.OS === "web" ? tokens.boxShadow : {}),
           overflow: "hidden",
           marginVertical: compact ? 4 : 8,
         },

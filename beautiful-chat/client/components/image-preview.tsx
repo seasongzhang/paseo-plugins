@@ -137,7 +137,7 @@ export function ImagePreview({ path, file, tokens, onReveal }: ImagePreviewProps
             </Text>
           </Pressable>
         ) : (
-          <Text selectable style={styles.plainPath} numberOfLines={1}>
+          <Text style={styles.plainPath} numberOfLines={1}>
             {path}
           </Text>
         )}

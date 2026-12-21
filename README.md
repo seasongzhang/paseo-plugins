@@ -11,6 +11,7 @@ Paseo 通过 **目录源（directory source）** 直接加载这里的子目录�
 | `paseo-chat-polish/` | paseo-chat-polish | https://github.com/lthieu96/paseo-chat-polish | `upstream-paseo-chat-polish` |
 | `agent-graph-tables/` | agent-graph-tables | https://github.com/zminds/paseo-plugin-graph-tables | `upstream-agent-graph-tables` |
 | `better-paseo/` | better-paseo | https://github.com/RoundRedDot/better-paseo | `upstream-better-paseo` |
+| `beautiful-chat/` | beautiful-chat | https://github.com/ABorakati/beautiful-chat | `upstream-beautiful-chat` |
 
 当前已合并的上游版本记录在 [UPSTREAM.md](UPSTREAM.md)，我们相对上游的本地改动记录在 [LOCAL-CHANGES.md](LOCAL-CHANGES.md)。
 
@@ -41,7 +42,7 @@ git subtree pull --prefix=<subdir> upstream-<name> main --squash -m "merge upstr
 
 ## 纳入新的插件（把更多插件纳入本管理体系）
 
-目前纳入 4 个：`genui`、`paseo-chat-polish`、`agent-graph-tables`、`better-paseo`。新插件按以下步骤纳入（子目录名 = 插件 ID）：
+目前纳入 5 个：`genui`、`paseo-chat-polish`、`agent-graph-tables`、`better-paseo`、`beautiful-chat`（2026-12-21 纳入并主导聊天渲染）。新插件按以下步骤纳入（子目录名 = 插件 ID）：
 
 1. **确认上游与基准版本**：找到上游 Git 仓库；以当前两台机器已安装（或指定）的版本/commit 为起点。
 2. **导入子目录**：

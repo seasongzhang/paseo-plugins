@@ -306,7 +306,7 @@ export function ReasoningTrace({ data, tokens, defaultExpanded = false }: Reason
               ) : null}
               {data.steps.length > 0 ? (
                 <Text selectable style={styles.badge}>
-                  {data.steps.length} steps
+                  {data.steps.length} {data.steps.length === 1 ? "step" : "steps"}
                 </Text>
               ) : null}
               {data.totalTokens > 0 ? (

@@ -360,10 +360,13 @@ export function buildThemeTokens(
     surfaceCode: isDark ? "rgba(0, 0, 0, 0.22)" : withAlpha(fg, 0.03),
     // Translucent so the blur behind them reads, but still dense enough to
     // keep text legible over whatever scrolls past.
-    surfaceGlass: preferences.frostedGlass
+    // Only web can actually blur behind a translucent surface. On iOS/Android
+    // the frosted setting used to leave rgba layers stacked on each other,
+    // which Android draws as heavy grey frames; keep those surfaces opaque.
+    surfaceGlass: preferences.frostedGlass && Platform.OS === "web"
       ? withAlpha(colors.surface0, isDark ? 0.52 : 0.64)
       : colors.surface0,
-    surfaceCodeGlass: preferences.frostedGlass
+    surfaceCodeGlass: preferences.frostedGlass && Platform.OS === "web"
       ? isDark
         ? "rgba(0, 0, 0, 0.34)"
         : withAlpha(fg, 0.05)

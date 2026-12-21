@@ -323,7 +323,7 @@ function EvalStepCard({
                 </Text>
               </View>
             ) : null}
-            <Text selectable style={styles.stepTitle} numberOfLines={1}>
+            <Text style={styles.stepTitle} numberOfLines={1}>
               {step.title ?? (step.code ? "Code" : "Output")}
             </Text>
           </View>

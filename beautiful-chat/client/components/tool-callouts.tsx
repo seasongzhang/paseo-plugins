@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from "react";
-import { View, Text, Pressable, StyleSheet } from "react-native";
+import { View, Text, Pressable, StyleSheet, Platform } from "react-native";
 import type { TextStyle, ViewStyle } from "react-native";
 import { Glyph } from "./glyph";
 import { frosted } from "./frosted";
@@ -310,6 +310,7 @@ export function ToolCallout({
           color: tokens.foreground,
           flex: 1,
           minWidth: 0,
+          includeFontPadding: false,
         },
         // Commands and file paths are code, so they stay on the mono face to
         // match the tool pill sitting beside them.
@@ -356,7 +357,8 @@ export function ToolCallout({
           backgroundColor: tokens.surfaceCode,
           padding: 10,
           gap: 6,
-          ...tokens.boxShadow,
+          // Nested inside the card: a second shadow/elevation reads as stacked grey frames on Android.
+          ...(Platform.OS === "web" ? tokens.boxShadow : {}),
         },
         terminalPrompt: {
           fontSize: tokens.codeFontSize,
@@ -370,7 +372,7 @@ export function ToolCallout({
           borderLeftWidth: 2,
           borderLeftColor: tokens.borderSubtle,
           gap: 3,
-          ...tokens.boxShadow,
+          ...(Platform.OS === "web" ? tokens.boxShadow : {}),
         },
         evalOutputLabel: {
           fontFamily: tokens.fontUi,
@@ -644,7 +646,7 @@ export function ToolCallout({
               <Glyph name={getToolIconName(data.tool)} size={13} color={iconColor} />
             </Breathe>
           )}
-          <Text selectable style={styles.toolPill} numberOfLines={1}>
+          <Text style={styles.toolPill} numberOfLines={1}>
             {data.tool === "generic" ? "tool" : data.tool}
           </Text>
           {data.filePath ? (
@@ -663,7 +665,7 @@ export function ToolCallout({
               )}
             </Breathe>
           ) : null}
-          <Text selectable style={styles.titleText} numberOfLines={1} ellipsizeMode="tail">
+          <Text style={styles.titleText} numberOfLines={1} ellipsizeMode="tail">
             {data.title}
           </Text>
         </View>
@@ -1174,7 +1176,7 @@ function SubagentBatch({
     <View style={styles.batch}>
       <View style={styles.head}>
         <Glyph name="Bot" size={13} color={tokens.accent} />
-        <Text selectable style={styles.headline} numberOfLines={1}>
+        <Text style={styles.headline} numberOfLines={1}>
           {headline}
         </Text>
         {only ? <SubagentChips agent={only} tokens={tokens} styles={styles} /> : null}
@@ -1202,7 +1204,7 @@ function SubagentBatch({
         <View key={`${agent.name}-${index}`} style={styles.row}>
           {only ? null : (
             <View style={styles.rowHead}>
-              <Text selectable style={styles.name} numberOfLines={1}>
+              <Text style={styles.name} numberOfLines={1}>
                 {agent.name}
               </Text>
               <SubagentChips agent={agent} tokens={tokens} styles={styles} />

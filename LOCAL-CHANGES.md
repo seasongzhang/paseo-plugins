@@ -22,3 +22,12 @@
 
 - 这些插件以**目录源**安装（`~/.paseo/config.json` 的 `plugins.<id>.path` 指向本仓库子目录），`paseo plugin update` 不会更新它们；改完 `paseo plugin reload <id>`（先 miniclaw 再 SMEC23-0004）。
 - 相关运行配置（2026-12-21 已同步双机）：`upgradeMarkdownTables: true`（修复后重新开启）；`appendSystemPrompt` 的可视化分工说明已更新为不再禁用普通 Markdown 表格自动升级。
+
+## beautiful-chat
+
+- **纳入（2026-12-21）**：用户选「beautiful-chat 主导聊天」（方案 B）；作为第 5 个 fork 纳入本仓库，基于上游 v0.5.1（`2e6673d5`）。
+- **Android 单行标题裁切修复**：移除所有 `selectable` + `numberOfLines={1}` 组合的 `selectable`（React Native Android 下可选中文本与单行截断组合会折行并被卡片高度裁切），涉及 `client/components/tool-callouts.tsx`、`paseo-tool-callouts.tsx`、`wait-callout.tsx`、`status-line.tsx`、`hub-callout.tsx`、`eval-callout.tsx`、`github-body.tsx`、`image-preview.tsx`（共 22 处）；truncated 工具标题样式补 `includeFontPadding: false`。
+- **Android 多层灰框修复**：`client/components/theme-tokens.ts` 的 `surfaceGlass` / `surfaceCodeGlass` 仅在 `Platform.OS === "web"` 时使用半透明毛玻璃色（原生没有 backdrop-filter，半透明层叠会呈现多层灰框），原生改为不透明 surface；`tool-callouts.tsx` 的内嵌 `terminalWindow` / `evalOutput` 与 `syntax-highlight.tsx` 容器在原生端不再叠加 `boxShadow`。
+- **文案修复**：`client/components/reasoning-trace.tsx` 的步数徽标改为 `1 step` / `N steps`。
+- 测试：`node --test test/*.test.cjs` 146 passed；`tsc --noEmit` 通过。
+- **主导聊天配置（两机）**：`beautiful-chat` 启用（目录源）；`better-paseo` 设 `chatEnabled=false`（保留 Tasks 看板、文件预览等，仅退出聊天时间线与聊天 DOM 附加，避免 C2 结构冲突）。

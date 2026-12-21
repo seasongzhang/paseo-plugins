@@ -132,10 +132,10 @@ export function WaitStandaloneCard({ data, running, tokens, startedAt }: WaitCal
       <View style={styles.singleCompactRow}>
         <View style={styles.singleCompactLeft}>
           <Glyph name="Hourglass" size={13} color={tokens.warning} />
-          <Text selectable style={styles.toolPill} numberOfLines={1}>
+          <Text style={styles.toolPill} numberOfLines={1}>
             wait
           </Text>
-          <Text selectable style={styles.compactLabel} numberOfLines={1} ellipsizeMode="tail">
+          <Text style={styles.compactLabel} numberOfLines={1} ellipsizeMode="tail">
             {data.summary}
           </Text>
         </View>

@@ -76,6 +76,7 @@ export function PaseoToolCallout({ data, tokens, defaultExpanded = true }: Paseo
           color: tokens.foreground,
           flex: 1,
           minWidth: 0,
+          includeFontPadding: false,
         },
         headerRight: {
           flexDirection: "row",
@@ -107,13 +108,13 @@ export function PaseoToolCallout({ data, tokens, defaultExpanded = true }: Paseo
       <Pressable onPress={() => setExpanded((p) => !p)} style={styles.header}>
         <View style={styles.headerLeft}>
           <Glyph name="Paseo" size={13} color={tokens.accent} />
-          <Text selectable style={styles.toolPill} numberOfLines={1}>
+          <Text style={styles.toolPill} numberOfLines={1}>
             {data.tool}
           </Text>
           {data.createAgent && <ProviderLogo provider={data.createAgent.provider} size={14} />}
           {data.models && <ProviderLogo provider={data.models.provider} size={14} />}
           {data.activity && <ProviderLogo provider={data.activity.provider} size={14} />}
-          <Text selectable style={styles.titleText} numberOfLines={1}>
+          <Text style={styles.titleText} numberOfLines={1}>
             {data.createAgent?.title ||
               (data.models && `Models for ${data.models.provider}`) ||
               (data.activity && `Activity for ${data.activity.agentId}`) ||
@@ -326,7 +327,6 @@ function ListProvidersView({
                     </Text>
                   </View>
                   <Text
-                    selectable
                     style={{
                       fontSize: tokens.fs(11),
                       color: tokens.foregroundMuted,
