@@ -28,7 +28,7 @@ Requires Paseo 0.14.0 or later.
 
 ## What an answer looks like
 
-The agent writes a UI spec as a ```ui block in its reply, after a plain answer sentence. If a block fails, the plugin asks the agent once to fix it. Agents can also pass a spec and a one-sentence answer to the optional `render_ui` tool, which checks the spec first and adds the card only when it renders; the plugin shows the answer as text above the card. Agents used UI far more often with blocks than with the tool, so blocks are the default.
+The agent writes a UI spec as a ```ui block in its final reply, after a plain answer sentence. The reply itself is the only place a card is shown: Paseo's desktop "Collapse turns" view folds work-phase items (tools, reasoning, and anything a tool appends to the timeline) into the turn summary, so a block written in the final reply stays visible while a card appended by a tool call can be hidden. If a block fails, the plugin asks the agent once to fix it after the turn. Agents can also call the optional `render_ui` tool, which only validates a spec (compile, file loads, render) and shows nothing; after it passes, the agent still writes the validated block in its final reply. Plain cards need no validation.
 
 A spec looks like this:
 
