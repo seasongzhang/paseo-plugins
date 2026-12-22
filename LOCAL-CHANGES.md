@@ -10,6 +10,7 @@
 
 ## genui
 
+- **下一步动作按钮改浅蓝（2026-12-22）**：用户反馈 `FollowUps` 等「点选决定下一步动作」按钮灰底（`surface2`）不够突出。新增 `client/components/choice-colors.ts`（`choiceColors(theme)`，按 `surface0` 亮度区分亮/暗主题：亮色背景 `#dbeafe`、边框 `#93c5fd`、文字 `#1e40af`；暗色 `#bfdbfe` / `#60a5fa` / `#172554`）；`FollowUps` 药丸、`Button` 默认（secondary）变体、`Other…` 自由输入按钮统一应用；`primary` / `destructive` 不变。测试：新增 `client/components/choice-colors.test.ts`；vitest 17 文件 148 passed，`tsc --noEmit` 通过。
 - **render_ui 改为只校验、不写时间线（2026-12-22）**：Paseo 0.22 桌面默认 `chatDisplay=collapseTurns` 会把 user_message 之后、最后一条 assistant_message 之前的全部时间线条目（工具调用、思考、工具 append 的 plugin 条目）折进轮次摘要；`render_ui` 原先 `timeline.append` 的 `genui-text` + `genui-block` 没有 `source`，在最终回复之前，于是桌面折叠时卡片整段消失（手机端正常）。本地 fork 将 `server/render-tool.ts` 改为纯校验：保留工具名 `render_ui` / 标题改为 Validate UI，`answer` 改为可选并弃用，校验通过后不再 append，只返回交付指令，要求 agent 把同一份 ```ui 块写进最终回复正文（genui transformer 从最后一条 assistant_message 拆出的条目带同一 `source`/messageId，折叠时保留）；纯按钮卡片由拒绝改为返回提示；同步修改 `shared/instructions.ts`（AGENT_INSTRUCTIONS）、`shared/fallback.ts` 注释、`README.md`、`OVERVIEW.md`、`index.server.ts` 权限注释。测试：新增 `server/render-tool.test.ts`（合法/非法/纯按钮/旧 answer 参数均零 timeline.append，指令文案）；vitest 16 文件 145 passed，`tsc --noEmit` 通过。
 - **让位 agent-graph-tables（2026-12-21）**：`shared/segment.ts` 新增 `graphTablesClaimsFirst()`；当 `paseo-view` / `beluga-view` / `paseo-graph` / `beluga-graph` 围栏或独立 `<<paseo-view:…>>` token 出现在首个 ```ui/```app 围栏之前时，`splitTimelineMessage` 返回 `undefined`。两条回复混放时由**第一个围栏**决定归属，不依赖插件加载顺序。
 - 测试：`shared/genui.test.ts` 新增先后顺序用例。

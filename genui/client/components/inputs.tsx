@@ -42,6 +42,7 @@ import { ErrorLine, RenderNodes, type GroupedButton } from "../node-renderer";
 import { DISMISSED_ANSWER } from "../../shared/logic/answer";
 import { propsKey, useUiRuntime } from "../runtime";
 import { useItemFeedback } from "./feedback";
+import { choiceColors } from "./choice-colors";
 import { LoadedImageView } from "./content";
 
 function FieldLabel({ label, value }: { label: string | null; value?: string }) {
@@ -869,16 +870,17 @@ export function Button({ props }: { props: Props }) {
   const isChosen = sendState === "chosen";
   const isDone = sendState !== "open";
 
+  const choice = choiceColors(theme);
   const bg =
     variant === "primary"
       ? theme.colors.accent
       : variant === "destructive"
         ? theme.colors.statusDanger
-        : theme.colors.surface2;
+        : choice.background;
   const fg =
     variant === "primary" || variant === "destructive"
       ? theme.colors.accentForeground
-      : theme.colors.foreground;
+      : choice.text;
 
   return (
     <Pressable
@@ -897,7 +899,7 @@ export function Button({ props }: { props: Props }) {
         borderRadius: 8,
         backgroundColor: bg,
         borderWidth: StyleSheet.hairlineWidth,
-        borderColor: variant === "secondary" ? theme.colors.border : bg,
+        borderColor: variant === "secondary" ? choice.border : bg,
       }}
     >
       {isQueued || isChosen ? <Icon name="Check" size={14} color={fg} /> : iconName ? <Icon name={iconName} size={14} color={fg} /> : null}
@@ -974,6 +976,7 @@ export function Form({ props }: { props: Props }) {
 export function FollowUps({ props }: { props: Props }) {
   const { theme, run } = useUiRuntime();
   const prompts = followUpPrompts(props.prompts);
+  const choice = choiceColors(theme);
 
   return (
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
@@ -986,12 +989,12 @@ export function FollowUps({ props }: { props: Props }) {
             paddingHorizontal: 10,
             paddingVertical: 6,
             borderRadius: 999,
-            backgroundColor: theme.colors.surface2,
+            backgroundColor: choice.background,
             borderWidth: StyleSheet.hairlineWidth,
-            borderColor: theme.colors.border,
+            borderColor: choice.border,
           }}
         >
-          <Text style={{ color: theme.colors.foreground, fontSize: 12 }}>{prompt}</Text>
+          <Text style={{ color: choice.text, fontSize: 12 }}>{prompt}</Text>
         </Pressable>
       ))}
     </View>

@@ -6,6 +6,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import { commentText, editText } from "../../shared/logic/reply";
 import { optionalText, type Props } from "../../shared/logic/values";
 import { usePersistedState, useUiRuntime } from "../runtime";
+import { choiceColors } from "./choice-colors";
 
 type Fields = Readonly<Record<string, string>>;
 
@@ -237,6 +238,7 @@ function SmallButton({ label, primary = false, onPress }: { label: string; prima
 /** "Other…": free-form feedback the agent did not offer a button for. */
 export function Other({ props }: { props: Props }) {
   const { theme, run, setQueued, queued: queuedText, answer, superseded } = useUiRuntime();
+  const choice = choiceColors(theme);
   const label = optionalText(props.label) ?? "Other…";
   const placeholder = optionalText(props.placeholder) ?? "Tell the agent something else";
   const [open, setOpen] = useState(false);
@@ -276,12 +278,12 @@ export function Other({ props }: { props: Props }) {
           paddingHorizontal: 12,
           paddingVertical: 7,
           borderRadius: 8,
-          backgroundColor: theme.colors.surface2,
+          backgroundColor: choice.background,
           borderWidth: StyleSheet.hairlineWidth,
-          borderColor: theme.colors.border,
+          borderColor: choice.border,
         }}
       >
-        <Text style={{ color: theme.colors.foreground, fontSize: 12.5, fontWeight: "600" }}>{label}</Text>
+        <Text style={{ color: choice.text, fontSize: 12.5, fontWeight: "600" }}>{label}</Text>
       </Pressable>
     );
   }
