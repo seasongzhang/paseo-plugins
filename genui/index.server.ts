@@ -130,7 +130,7 @@ export default function contribute(server: PluginServerContext) {
     if (request !== null) await agent.send(request);
   });
 
-  // render_ui only reads files the plugin may already read and adds UI to the chat, so it needs no prompt.
+  // render_ui only validates a spec by reading files the plugin may already read, so it needs no prompt.
   server.on("agent.permission_requested", async ({ agent, request }, { paseo }) => {
     if (!/^(mcp__paseo__|paseo\.)render_ui$/.test(request.name)) return;
     await paseo.agents.ref(agent.id).respondToPermission({ requestId: request.id, response: { behavior: "allow" } });

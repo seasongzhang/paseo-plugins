@@ -106,7 +106,7 @@ function nodeTypes(value: unknown, types: Set<string>): Set<string> {
   return types;
 }
 
-/** Buttons with nothing beside them, in a render_ui card: the findings and options they act on ended up in the agent's reasoning, which the user never sees. */
+/** Buttons with nothing beside them in a card: the findings and options they act on may have ended up in the agent's reasoning, which the user never sees. */
 export function actionsOnly(roots: readonly UiNode[]): boolean {
   const types = [...nodeTypes(roots, new Set())].filter((type) => !LAYOUT.has(type));
   return types.length > 0 && types.every((type) => type === "Button" || type === "Other");
