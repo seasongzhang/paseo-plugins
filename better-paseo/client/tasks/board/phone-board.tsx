@@ -53,6 +53,7 @@ import { defaultLane, laneAfter, swallowsTap, swipeStep, tabsOverflow, type TabB
 import { useSidebarLane } from "./sidebar-lane";
 import { activeFilterCount, rememberLane, rememberedLane, rememberPhoneLaneOffset, rememberedPhoneLaneOffset, rememberPhoneTabsOffset, rememberedPhoneTabsOffset, resolveBoardParams } from "./params";
 import { sameDetailsBoard, useDetailChat, useDetailReads, useParentTitle } from "./details-sidebar";
+import { cardApi } from "../data/route-owner";
 import { LANE_EMPTY_ICON, sortLabel } from "./strings";
 import { sortsLoadedOnly } from "./sort";
 import { findCard, type BoardController, type BoardLayoutHandlers } from "./use-board";
@@ -812,6 +813,7 @@ function DetailsSheetBodyView(props: DetailsSheetBodyProps) {
           submitQuestions={board.submitQuestions}
           permissionButtons={board.buttonsFor(card)}
           onPermission={onPermission}
+          sendMessage={(text: string) => cardApi(board.paseo, card).agents.ref(card.id).send(text, { activeTurnBehavior: "steer" })}
           onJumpWithScroll={(id, offsets) => props.navigate({ type: "jump", id, offsets })}
           titleUpdates={local && !card.subagent ? board.callbacks.titleUpdates : undefined}
           todo={todo}

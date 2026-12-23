@@ -1,4 +1,4 @@
-import { useRpc } from "@getpaseo/plugin/client";
+import { useGenUiRpc } from "./rpc-bridge";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { collectLoads, dataKey, type DataRequest, type LoadedData, type Program } from "../shared/core";
 import type { EnvironmentDetailResult } from "../shared/core/environments";
@@ -57,13 +57,13 @@ function rememberLoaded(key: string, loaded: LoadedData): void {
 }
 
 export function useLoaders(scope: FileScope): Loaders {
-  const loadData = useRpc(loadDataRpc);
-  const loadImage = useRpc(loadImageRpc);
-  const loadAudio = useRpc(loadAudioRpc);
-  const galleryData = useRpc(galleryDataRpc);
-  const galleryImage = useRpc(galleryImageRpc);
-  const galleryAudio = useRpc(galleryAudioRpc);
-  const webImage = useRpc(webImageRpc);
+  const loadData = useGenUiRpc(loadDataRpc);
+  const loadImage = useGenUiRpc(loadImageRpc);
+  const loadAudio = useGenUiRpc(loadAudioRpc);
+  const galleryData = useGenUiRpc(galleryDataRpc);
+  const galleryImage = useGenUiRpc(galleryImageRpc);
+  const galleryAudio = useGenUiRpc(galleryAudioRpc);
+  const webImage = useGenUiRpc(webImageRpc);
 
   const agentId = scope === "gallery" ? null : scope.agentId;
 
@@ -209,7 +209,7 @@ export type SearchResult =
 const searchCache = new Map<string, Promise<SearchResult>>();
 
 export function useImageSearch(query: string): SearchResult | null {
-  const webSearch = useRpc(webSearchRpc);
+  const webSearch = useGenUiRpc(webSearchRpc);
   const key = query.trim().replace(/\s+/g, " ").toLowerCase();
   const [result, setResult] = useState<{ readonly key: string; readonly result: SearchResult } | null>(null);
 
@@ -245,7 +245,7 @@ export type PlaceResult =
 const placeCache = new Map<string, Promise<PlaceResult>>();
 
 export function useGeocodePlace() {
-  const webGeocode = useRpc(webGeocodeRpc);
+  const webGeocode = useGenUiRpc(webGeocodeRpc);
   return useCallback(
     (name: string, near: Located | null): Promise<PlaceResult> => {
       const bias = near === null ? "" : `${near.lat.toFixed(1)},${near.lng.toFixed(1)}`;
@@ -270,7 +270,7 @@ const tileCache = new Map<string, string>();
 const tileRequests = new Map<string, Promise<{ readonly ok: true; readonly dataUrl: string } | { readonly ok: false; readonly error: string; readonly off?: boolean }>>();
 
 export function useMapTileLoader() {
-  const webTile = useRpc(webTileRpc);
+  const webTile = useGenUiRpc(webTileRpc);
   return useCallback(
     async (z: number, x: number, y: number) => {
       const key = `${z}/${x}/${y}`;
@@ -300,13 +300,13 @@ export function useMapTileLoader() {
 }
 
 export function useProjectRpc() {
-  const changes = useRpc(projectChangesRpc);
-  const patches = useRpc(projectPatchesRpc);
-  const commits = useRpc(projectCommitsRpc);
-  const pullRequest = useRpc(projectPullRequestRpc);
-  const threads = useRpc(projectThreadsRpc);
-  const environments = useRpc(projectEnvironmentsRpc);
-  const environment = useRpc(projectEnvironmentRpc);
+  const changes = useGenUiRpc(projectChangesRpc);
+  const patches = useGenUiRpc(projectPatchesRpc);
+  const commits = useGenUiRpc(projectCommitsRpc);
+  const pullRequest = useGenUiRpc(projectPullRequestRpc);
+  const threads = useGenUiRpc(projectThreadsRpc);
+  const environments = useGenUiRpc(projectEnvironmentsRpc);
+  const environment = useGenUiRpc(projectEnvironmentRpc);
 
   return useMemo(
     () => ({

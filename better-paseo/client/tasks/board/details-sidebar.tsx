@@ -107,6 +107,7 @@ function detailActions(board: BoardController, card: TaskCard) {
     submitQuestions: board.submitQuestions,
     questionDialog: board.questionDialog,
     onPermission: (button: Parameters<NonNullable<typeof board.callbacks.onPermission>>[1]) => board.callbacks.onPermission?.(card, button),
+    sendMessage: (text: string) => cardApi(board.paseo, card).agents.ref(card.id).send(text, { activeTurnBehavior: "steer" }),
     unarchive: card.subagent
       ? (local ? { pending: () => board.subagentArchive.pending(readKey(card)), press: () => board.subagentArchive.unarchive(card) } : null)
       : (board.unarchive.availableOn(card.host) ? board.unarchive : null),

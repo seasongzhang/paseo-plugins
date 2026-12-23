@@ -16,6 +16,7 @@ import { pathRootsFor } from "../../paths/format-path";
 import { openLink } from "../../components/open-link";
 import { replyImagePaths } from "../../components/markdown/render/local-path";
 import { MarkdownView } from "../../components/markdown/markdown-view";
+import { GenUiEmbedContext } from "../../components/markdown/render/genui-embed";
 import { ScrollStickyContext, useScrollSticky, type StickyScroll } from "../../ui/scroll-sticky";
 import { DETAILS_BREAKPOINTS } from "../../details/layout-model";
 import { useSelectionActions } from "../../components/selection-actions";
@@ -257,6 +258,8 @@ export interface TaskDetailCardsProps extends TimeSource {
   humanMessage?: { prompt: LastHumanMessage; load(): void } | null;
   /** The agent's latest reply, read from its timeline's tail; absent leaves the section out. */
   lastMessage?: { prompt: LastMessage; load(): void } | null;
+  /** Send a prompt to the card's agent, for live Gen-UI fences in its last reply. */
+  sendMessage?(text: string): Promise<void>;
   /** What the agent wrote before its pending question, above the inline answer; absent when the latest reply already shows it. */
   questionContext?: { context: QuestionContext; retry(): void } | null;
   /** A running task's whole session's tokens, from the provider's session files; absent leaves them out of the running turn. */
@@ -2205,9 +2208,21 @@ function TimelineTextBody(props: Inner & {
   );
   const attachedImages = id !== "detail-message" ? prompt.images : undefined;
   const uploads = Boolean((userText && text.includes("Uploaded file:")) || attachedImages?.length);
-  const markdown = <PathContext.Provider value={uploads ? { ...paths, agentId: props.card.id } : imagePaths}>
-    {uploads ? renderPromptImages(text, prose, renderBody, attachedImages) : renderBody(text)}
-  </PathContext.Provider>;
+  // A reply's ```ui/```app fences render through genui when it is loaded, as in the chat.
+  const genuiScope = id === "detail-message" && props.sendMessage && preferences.liveUiReplies
+    ? {
+      agentId: props.card.id,
+      stateKeyPrefix: prompt.timestamp ?? props.card.timing.updatedAt,
+      theme: props.theme,
+      compact: props.touch === true || props.compact === true,
+      send: props.sendMessage,
+    }
+    : null;
+  const markdown = <GenUiEmbedContext.Provider value={genuiScope}>
+    <PathContext.Provider value={uploads ? { ...paths, agentId: props.card.id } : imagePaths}>
+      {uploads ? renderPromptImages(text, prose, renderBody, attachedImages) : renderBody(text)}
+    </PathContext.Provider>
+  </GenUiEmbedContext.Provider>;
   return (
     <View style={{ paddingHorizontal: 6, paddingTop: 4 }}>
       <View style={inlineTranslationPending(props.translation) ? { opacity: 0.55 } : undefined}>

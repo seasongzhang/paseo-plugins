@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Platform, Pressable, Text, View } from "react-native";
 import { Icon, Markdown } from "@getpaseo/plugin/client/ui";
 import type { Tokens } from "../../../vendor/marked";
 import { SyntaxHighlightBlock } from "../../syntax-highlight";
@@ -10,6 +10,7 @@ import { codeLanguage, fenceClosed, isTextFence } from "./text";
 import { FeishuDecisionCard, parseFeishuDecision } from "./feishu-decision";
 import { MarkdownCodePreview } from "./code-preview";
 import { HtmlCodePreview, isHtmlOrSvgFence, MermaidDiagramBlock } from "./html-code-preview";
+import { genuiFenceEmbed, genuiFenceLanguage, genuiStateKey, useGenUiEmbedScope } from "./genui-embed";
 import { selectionColorProps } from "../../text-selection";
 
 function lineCount(code: string): number {
@@ -34,6 +35,7 @@ export function CodeBlock({
   open: boolean;
 }) {
   const { styles, tokens, metrics, variant, collapseCode } = context;
+  const genuiScope = useGenUiEmbedScope();
   const [expanded, setExpanded] = useState(false);
   const lang = codeLanguage(token.lang);
   // An empty info string is the author asking for no grammar, which the daemon
@@ -60,6 +62,27 @@ export function CodeBlock({
   }
 
   const closed = !open || token.codeBlockStyle === "indented" || fenceClosed(token.raw);
+
+  // A reply's ```ui/```app fence in the Tasks details: draw it with genui's
+  // renderer when genui is loaded, like the chat does; plain code otherwise.
+  const genuiLanguage = genuiFenceLanguage(lang);
+  const GenUiFence = genuiLanguage !== null && context.assistantReply === true && genuiScope !== null
+    ? genuiFenceEmbed() : null;
+  if (GenUiFence && genuiLanguage && genuiScope) {
+    return (
+      <GenUiFence
+        code={token.text}
+        language={genuiLanguage}
+        complete={closed}
+        agentId={genuiScope.agentId}
+        stateKey={genuiStateKey(genuiScope, token.text, genuiLanguage)}
+        theme={genuiScope.theme}
+        compact={genuiScope.compact}
+        platform={Platform.OS as "ios" | "android" | "web"}
+        send={genuiScope.send}
+      />
+    );
+  }
 
   // Any assistant reply: the timeline's, and the Tasks details' and question note's.
   if (context.replyGutter !== undefined || context.assistantReply === true) {

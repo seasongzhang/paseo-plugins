@@ -17,6 +17,8 @@ import {
   GalleryWorkspacePanel,
 } from "./client/gallery";
 import { TimelineBlockItem, TimelineTextItem } from "./client/live-ui";
+import { createGenUiFenceEmbed } from "./client/embed";
+import { publishGenUiEmbed } from "./client/embed-registry";
 import { registerQueuePills } from "./client/queue-pill";
 import { GenUiSettingsScreen } from "./client/settings";
 
@@ -32,6 +34,13 @@ export default function contribute(client: PluginClientContext) {
   };
 
   const removeQueuePills = registerQueuePills(client);
+
+  // Other plugins' surfaces (better-paseo's Tasks details) draw our ```ui/```app
+  // fences through this entry; absent when genui is not loaded.
+  const unpublishFenceEmbed = publishGenUiEmbed({
+    apiVersion: 1,
+    Fence: createGenUiFenceEmbed(client, playAudio),
+  });
 
   client.addTimelineTransformer({
     id: "genui-assistant",
@@ -164,6 +173,7 @@ export default function contribute(client: PluginClientContext) {
   });
 
   return () => {
+    unpublishFenceEmbed();
     removeQueuePills();
   };
 }
