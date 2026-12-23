@@ -222,8 +222,9 @@ export const COMPONENTS = {
     params: [
       { name: "mermaid", kind: "string" },
       { name: "details", kind: "any", optional: true },
+      { name: "routes", kind: "any", optional: true },
     ],
-    summary: "details {nodeId: text or components} open when that node is clicked",
+    summary: "details {nodeId: text or components} on click. For branches/loops use routes {name: space-separated complete node IDs from start to end, repeat revisited IDs and include shared completion steps}",
   },
   Slider: {
     group: "Inputs",

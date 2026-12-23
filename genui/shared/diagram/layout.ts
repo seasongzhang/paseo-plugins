@@ -23,6 +23,7 @@ export interface Segment {
 }
 
 export interface LaidOutEdge extends FlowEdge {
+  returnEdge: boolean;
   segments: Segment[];
   /** Where the arrowhead sits and which way it points. */
   arrowAt: { x: number; y: number; direction: "up" | "down" | "left" | "right" } | null;
@@ -44,7 +45,7 @@ const PADDING_X = 14;
 const PADDING_Y = 10;
 const MIN_WIDTH = 56;
 const LAYER_GAP = 56;
-const LABEL_MARGIN = 12;
+
 const NODE_GAP = 22;
 const LINE = 1.5;
 /** Breadth reserved for each lane an edge that skips a layer runs through. */
@@ -147,11 +148,7 @@ export function assignLayers(nodes: FlowNode[], edges: FlowEdge[]): Map<string, 
 }
 
 /** One barycentre pass: each node drifts toward the average position of its parents. */
-export function orderLayers(
-  nodes: FlowNode[],
-  edges: FlowEdge[],
-  layers: Map<string, number>,
-): string[][] {
+export function orderLayers(nodes: FlowNode[], edges: FlowEdge[], layers: Map<string, number>): string[][] {
   const depth = Math.max(...[...layers.values()], 0) + 1;
   const rows: string[][] = Array.from({ length: depth }, () => []);
   for (const node of nodes) rows[layers.get(node.id) ?? 0].push(node.id);
@@ -163,7 +160,10 @@ export function orderLayers(
       const parents = edges
         .filter((edge) => edge.to === id && previous.has(edge.from))
         .map((edge) => previous.get(edge.from) as number);
-      score.set(id, parents.length > 0 ? parents.reduce((a, b) => a + b, 0) / parents.length : Number.MAX_SAFE_INTEGER);
+      score.set(
+        id,
+        parents.length > 0 ? parents.reduce((a, b) => a + b, 0) / parents.length : Number.MAX_SAFE_INTEGER,
+      );
     }
     const original = new Map(rows[index].map((id, position) => [id, position]));
     rows[index] = [...rows[index]].sort(
@@ -200,240 +200,158 @@ export function layoutFlowchart(chart: Flowchart): FlowLayout {
     }, 0);
     return total + Math.max(0, row.length - 1) * NODE_GAP;
   });
-  const widestRow = Math.max(...rowBreadth, 0);
-
-  const gaps = rows.map(() => LAYER_GAP);
-  for (const edge of edges) {
-    if (!edge.label) continue;
-    const layerA = layers.get(edge.from);
-    const layerB = layers.get(edge.to);
-    if (layerA === undefined || layerB === undefined || Math.abs(layerA - layerB) !== 1) continue;
-    const g = Math.min(layerA, layerB);
-    const { width: labelWidth, height: labelHeight } = measureEdgeLabel(edge.label);
-    const need = (across ? labelWidth : labelHeight) + 2 * LABEL_MARGIN;
-    gaps[g] = Math.max(gaps[g], need);
-  }
-
-  for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
-    const row = rows[rowIndex];
+  // Work in breadth/depth coordinates. Every conditional row has a separate
+  // strip of ports, including a clear pass-through for unlabelled siblings.
+  const bands = rows.map((row, i) => {
+    const outgoing = edges.filter((e) => layers.get(e.from) === i && layers.has(e.to));
+    const slots = outgoing.map((e) => {
+      const size = measureEdgeLabel(e.label ?? "");
+      return { e, size, span: (across ? size.height : size.width) + 16 };
+    });
+    const labelled = outgoing.some((e) => e.label);
+    const thickness = labelled ? Math.max(...slots.map((s) => (across ? s.size.width : s.size.height))) : 0;
+    const depth = Math.max(0, ...row.map((id) => (across ? sizes.get(id)!.width : sizes.get(id)!.height)));
     depthOffsets.push(depthCursor);
-    const deepest = Math.max(
-      ...row.map((id) => {
-        const size = sizes.get(id) as { width: number; height: number };
-        return across ? size.width : size.height;
-      }),
-      0,
-    );
-    depthCursor += deepest + gaps[rowIndex];
-  }
-  const totalDepth = Math.max(0, depthCursor - (gaps[rows.length - 1] ?? LAYER_GAP));
-
-  const placed = new Map<string, LaidOutNode>();
-  rows.forEach((row, rowIndex) => {
-    let breadthCursor = (widestRow - rowBreadth[rowIndex]) / 2;
-    for (const id of row) {
-      const size = sizes.get(id) as { width: number; height: number };
-      const node = byId.get(id) as FlowNode;
-      const breadthSpan = across ? size.height : size.width;
-      const depthStart = depthOffsets[rowIndex];
-
-      placed.set(id, {
-        ...node,
-        layer: rowIndex,
-        width: size.width,
-        height: size.height,
-        x: across ? depthStart : breadthCursor,
-        y: across ? breadthCursor : depthStart,
-      });
-      breadthCursor += breadthSpan + NODE_GAP;
-    }
+    const gap = outgoing.length ? Math.max(LAYER_GAP, thickness + 48) : 0;
+    depthCursor += depth + gap;
+    return { slots, labelled, depth, gap, width: labelled ? slots.reduce((n, s) => n + s.span, 0) : 0 };
   });
-
+  const breadth = Math.max(0, ...rowBreadth, ...bands.map((b) => b.width));
+  const external = edges.filter((e) => layers.get(e.to) !== (layers.get(e.from) ?? 0) + 1);
+  const returns = external.filter((e) => layers.get(e.to)! <= layers.get(e.from)!);
+  const inset = returns.length * LANE_GAP;
+  const rails = new Map<FlowEdge, number>();
+  let left = inset,
+    right = inset + breadth;
+  for (const e of external) {
+    if (returns.includes(e)) {
+      rails.set(e, left - LANE_GAP / 2);
+      left -= LANE_GAP;
+    } else {
+      rails.set(e, right + LANE_GAP / 2);
+      right += LANE_GAP;
+    }
+  }
+  const extent = breadth + external.length * LANE_GAP;
   const flip = chart.direction === "BT" || chart.direction === "RL";
-  const nodes = [...placed.values()].map((node) =>
-    flip
-      ? across
-        ? { ...node, x: totalDepth - node.x - node.width }
-        : { ...node, y: totalDepth - node.y - node.height }
-      : node,
-  );
-  const finals = new Map(nodes.map((node) => [node.id, node]));
-
-  // An edge that skips a layer cannot be routed between its endpoints: the
-  // straight path crosses whatever sits in the layers between them. Those edges
-  // get a lane outside the node band instead, one per edge so they do not stack.
-  const spans = (edge: FlowEdge): boolean => {
-    const from = finals.get(edge.from);
-    const to = finals.get(edge.to);
-    return !!from && !!to && Math.abs(to.layer - from.layer) > 1;
+  const point = (b: number, d: number) => {
+    const v = flip ? depthCursor - d : d;
+    return across ? { x: v, y: b } : { x: b, y: v };
   };
-  const longEdges = edges.filter(spans);
-  const laneBand = longEdges.length * LANE_GAP + (longEdges.length > 0 ? LANE_GAP : 0);
-
-  const contentBreadth = across ? widestRow : totalDepth;
-  const lanes = new Map(longEdges.map((edge, index) => [edge, contentBreadth + LANE_GAP * (index + 1)]));
-
-  const routed = edges.map((edge) =>
-    route(edge, finals.get(edge.from), finals.get(edge.to), across, lanes.get(edge)),
-  );
-
-  const width = across ? totalDepth : widestRow + laneBand;
-  const height = across ? widestRow + laneBand : totalDepth;
-
-  let minX = 0;
-  let minY = 0;
-  let maxX = width;
-  let maxY = height;
-  for (const edge of routed) {
-    if (!edge.labelAt) continue;
-    const halfW = edge.labelAt.width / 2;
-    const halfH = edge.labelAt.height / 2;
-    minX = Math.min(minX, edge.labelAt.x - halfW);
-    minY = Math.min(minY, edge.labelAt.y - halfH);
-    maxX = Math.max(maxX, edge.labelAt.x + halfW);
-    maxY = Math.max(maxY, edge.labelAt.y + halfH);
+  const centers = new Map<string, number>();
+  const nodes = rows.flatMap((row, i) => {
+    let cursor = inset + (breadth - rowBreadth[i]) / 2;
+    return row.map((id) => {
+      const size = sizes.get(id)!;
+      const span = across ? size.height : size.width;
+      centers.set(id, cursor + span / 2);
+      const pos = point(cursor, depthOffsets[i] + (flip ? (across ? size.width : size.height) : 0));
+      cursor += span + NODE_GAP;
+      return { ...byId.get(id)!, ...size, ...pos, layer: i };
+    });
+  });
+  const ports = new Map<FlowEdge, number>();
+  for (const band of bands) {
+    let cursor = inset + (breadth - band.width) / 2;
+    const order = (e: FlowEdge) => rails.get(e) ?? centers.get(e.to)!;
+    for (const slot of band.slots.sort((a, b) => order(a.e) - order(b.e))) {
+      ports.set(slot.e, cursor + slot.span / 2);
+      cursor += slot.span;
+    }
   }
 
-  const dx = minX < 0 ? -minX : 0;
-  const dy = minY < 0 ? -minY : 0;
-  const shiftedNodes =
-    dx > 0 || dy > 0 ? nodes.map((node) => ({ ...node, x: node.x + dx, y: node.y + dy })) : nodes;
-  const shiftedEdges =
-    dx > 0 || dy > 0
-      ? routed.map((edge) => ({
-          ...edge,
-          segments: edge.segments.map((seg) => ({ ...seg, x: seg.x + dx, y: seg.y + dy })),
-          arrowAt: edge.arrowAt ? { ...edge.arrowAt, x: edge.arrowAt.x + dx, y: edge.arrowAt.y + dy } : null,
-          labelAt: edge.labelAt ? { ...edge.labelAt, x: edge.labelAt.x + dx, y: edge.labelAt.y + dy } : null,
-        }))
-      : routed;
-
+  const routed = edges.map((e): LaidOutEdge => {
+    const i = layers.get(e.from)!;
+    const j = layers.get(e.to)!;
+    const band = bands[i];
+    const start = centers.get(e.from)!;
+    const size = sizes.get(e.from)!;
+    const base = depthOffsets[i] + band.depth;
+    const lane = rails.get(e);
+    const incoming = edges
+      .filter((other) => other.to === e.to)
+      .sort((a, b) => (rails.get(a) ?? centers.get(a.from)!) - (rails.get(b) ?? centers.get(b.from)!));
+    const portStep = Math.min(
+      13,
+      (across ? sizes.get(e.to)!.height : sizes.get(e.to)!.width) / (incoming.length + 1),
+    );
+    const end = centers.get(e.to)! + (incoming.indexOf(e) - (incoming.length - 1) / 2) * portStep;
+    const target = depthOffsets[j];
+    const exit = lane ?? end;
+    const segments: Segment[] = [];
+    let prev = point(start, depthOffsets[i] + (across ? size.width : size.height));
+    function line(b: number, d: number) {
+      const next = point(b, d);
+      const w = Math.abs(next.x - prev.x),
+        h = Math.abs(next.y - prev.y);
+      if (w || h)
+        segments.push({
+          x: Math.min(next.x, prev.x) - (w ? 0 : LINE / 2),
+          y: Math.min(next.y, prev.y) - (h ? 0 : LINE / 2),
+          width: w || LINE,
+          height: h || LINE,
+        });
+      prev = next;
+    }
+    const mid = base + band.gap / 2;
+    let labelAt: LaidOutEdge["labelAt"] = null;
+    if (band.labelled) {
+      const center = ports.get(e)!;
+      const box = e.label ? measureEdgeLabel(e.label) : null;
+      // Run alongside the label so even transparent text never masks a line.
+      const offset = box ? (across ? box.height : box.width) / 2 : 0;
+      const port = box ? center - offset - 3 : center;
+      line(start, base + 12);
+      line(port, base + 12);
+      if (box) labelAt = { ...point(center + 2, mid), ...box };
+      line(port, base + band.gap - 20);
+      line(exit, base + band.gap - 20);
+    } else {
+      line(start, mid);
+      line(exit, mid);
+    }
+    // Keep return paths on their own rail. Enter layer zero through the
+    // trailing face so a loop never draws outside the canvas.
+    const dest = sizes.get(e.to)!;
+    if (j <= i && rows[j][0] === e.to) {
+      const side = centers.get(e.to)! - (across ? dest.height : dest.width) / 2;
+      const middle = target + (across ? dest.width : dest.height) / 2;
+      line(exit, middle);
+      line(side, middle);
+      return {
+        ...e,
+        segments,
+        labelAt,
+        returnEdge: true,
+        arrowAt: e.arrow ? { ...prev, direction: across ? "down" : "right" } : null,
+      };
+    }
+    const rootReturn = lane !== undefined && j === 0;
+    if (lane !== undefined) {
+      const turn = rootReturn ? bands[0].depth + 12 : target - 12;
+      line(exit, turn);
+      line(end, turn);
+    }
+    line(end, rootReturn ? (across ? dest.width : dest.height) : target);
+    const reverse = flip !== rootReturn;
+    return {
+      ...e,
+      segments,
+      labelAt,
+      returnEdge: j <= i,
+      arrowAt: e.arrow
+        ? { ...prev, direction: across ? (reverse ? "left" : "right") : reverse ? "up" : "down" }
+        : null,
+    };
+  });
   return {
     direction: chart.direction,
-    nodes: shiftedNodes,
-    edges: shiftedEdges,
-    width: maxX - minX,
-    height: maxY - minY,
+    nodes,
+    edges: routed,
+    width: across ? depthCursor : extent,
+    height: across ? extent : depthCursor,
   };
 }
-
-const placeLabel = (edge: FlowEdge, x: number, y: number): LaidOutEdge["labelAt"] => {
-  if (!edge.label) return null;
-  const { width, height } = measureEdgeLabel(edge.label);
-  return { x, y, width, height };
-};
-
-/** Three orthogonal segments between neighbours; five through a lane when not. */
-function route(
-  edge: FlowEdge,
-  from: LaidOutNode | undefined,
-  to: LaidOutNode | undefined,
-  across: boolean,
-  lane?: number,
-): LaidOutEdge {
-  if (!from || !to) return { ...edge, segments: [], arrowAt: null, labelAt: null };
-  if (lane !== undefined) return routeThroughLane(edge, from, to, across, lane);
-
-  if (across) {
-    const forward = to.x >= from.x;
-    const startX = forward ? from.x + from.width : from.x;
-    const endX = forward ? to.x : to.x + to.width;
-    const startY = from.y + from.height / 2;
-    const endY = to.y + to.height / 2;
-    const midX = (startX + endX) / 2;
-
-    return {
-      ...edge,
-      segments: [
-        span(Math.min(startX, midX), startY, Math.abs(midX - startX), LINE),
-        span(midX - LINE / 2, Math.min(startY, endY), LINE, Math.abs(endY - startY)),
-        span(Math.min(midX, endX), endY, Math.abs(endX - midX), LINE),
-      ],
-      arrowAt: edge.arrow ? { x: endX, y: endY, direction: forward ? "right" : "left" } : null,
-      labelAt: placeLabel(edge, midX, (startY + endY) / 2),
-    };
-  }
-
-  const forward = to.y >= from.y;
-  const startY = forward ? from.y + from.height : from.y;
-  const endY = forward ? to.y : to.y + to.height;
-  const startX = from.x + from.width / 2;
-  const endX = to.x + to.width / 2;
-  const midY = (startY + endY) / 2;
-
-  return {
-    ...edge,
-    segments: [
-      span(startX - LINE / 2, Math.min(startY, midY), LINE, Math.abs(midY - startY)),
-      span(Math.min(startX, endX), midY, Math.abs(endX - startX), LINE),
-      span(endX - LINE / 2, Math.min(midY, endY), LINE, Math.abs(endY - midY)),
-    ],
-    arrowAt: edge.arrow ? { x: endX, y: endY, direction: forward ? "down" : "up" } : null,
-    labelAt: placeLabel(edge, (startX + endX) / 2, midY),
-  };
-}
-
-/**
- * Out of the source, down to a lane clear of every node, across, and back up
- * into the target. Longer than a direct route, and the only one that is honest
- * about not passing through the boxes in between.
- */
-function routeThroughLane(
-  edge: FlowEdge,
-  from: LaidOutNode,
-  to: LaidOutNode,
-  across: boolean,
-  lane: number,
-): LaidOutEdge {
-  if (across) {
-    const startX = from.x + from.width;
-    const endX = to.x;
-    const startY = from.y + from.height / 2;
-    const endY = to.y + to.height / 2;
-    const outX = startX + LANE_GAP / 2;
-    const inX = endX - LANE_GAP / 2;
-
-    return {
-      ...edge,
-      segments: [
-        span(startX, startY, outX - startX, LINE),
-        span(outX - LINE / 2, Math.min(startY, lane), LINE, Math.abs(lane - startY)),
-        span(Math.min(outX, inX), lane, Math.abs(inX - outX), LINE),
-        span(inX - LINE / 2, Math.min(endY, lane), LINE, Math.abs(lane - endY)),
-        span(inX, endY, endX - inX, LINE),
-      ],
-      arrowAt: edge.arrow ? { x: endX, y: endY, direction: "right" } : null,
-      labelAt: placeLabel(edge, (outX + inX) / 2, lane),
-    };
-  }
-
-  const startY = from.y + from.height;
-  const endY = to.y;
-  const startX = from.x + from.width / 2;
-  const endX = to.x + to.width / 2;
-  const outY = startY + LANE_GAP / 2;
-  const inY = endY - LANE_GAP / 2;
-
-  return {
-    ...edge,
-    segments: [
-      span(startX - LINE / 2, startY, LINE, outY - startY),
-      span(Math.min(startX, lane), outY, Math.abs(lane - startX), LINE),
-      span(lane - LINE / 2, Math.min(outY, inY), LINE, Math.abs(inY - outY)),
-      span(Math.min(lane, endX), inY, Math.abs(endX - lane), LINE),
-      span(endX - LINE / 2, inY, LINE, endY - inY),
-    ],
-    arrowAt: edge.arrow ? { x: endX, y: endY, direction: "down" } : null,
-    labelAt: placeLabel(edge, lane, (outY + inY) / 2),
-  };
-}
-
-const span = (x: number, y: number, width: number, height: number): Segment => ({
-  x,
-  y,
-  width: Math.max(width, LINE),
-  height: Math.max(height, LINE),
-});
 
 /* -------------------------------------------------------------------------- */
 /* Sequence diagrams                                                            */
@@ -477,7 +395,10 @@ export function layoutSequence(
   let cursor = 0;
 
   for (const participant of participants) {
-    const width = Math.max(SEQ_MIN_COLUMN, Math.ceil(textWidth(participant.label, NODE_FONT)) + PADDING_X * 2);
+    const width = Math.max(
+      SEQ_MIN_COLUMN,
+      Math.ceil(textWidth(participant.label, NODE_FONT)) + PADDING_X * 2,
+    );
     columns.push({ ...participant, width, centerX: cursor + width / 2 });
     cursor += width + SEQ_GAP;
   }

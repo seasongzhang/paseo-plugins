@@ -64,7 +64,7 @@ const OPENERS: { open: string; close: string; shape: NodeShape }[] = [
 export function normalizeEdgeLabels(line: string): string {
   return line
     .replace(/--\s+([^->|]+?)\s+-->/g, "-->|$1|")
-    .replace(/-\.\s+([^.|>]+?)\s+\.->/g, "-.->|$1|")
+    .replace(/-\.\s*([^.|>]+?)\s*\.->/g, "-.->|$1|")
     .replace(/==\s+([^=|>]+?)\s+==>/g, "==>|$1|");
 }
 
@@ -202,4 +202,17 @@ export function parseFlowchart(source: string): Flowchart | null {
 
   if (direction === null) return null;
   return { direction, nodes: [...nodes.values()], edges, skipped };
+}
+
+/** Consecutive pairs preserve cycles without lighting unrelated shortcuts. */
+export function flowRoutes(edges: FlowEdge[], input: unknown) {
+  const valid = new Set(edges.map((e) => e.from + ">" + e.to));
+  if (!input || typeof input !== "object" || Array.isArray(input)) return [];
+  return Object.entries(input).flatMap(([name, path]) => {
+    if (typeof path !== "string") return [];
+    const ids = path.trim().split(/\s+/);
+    const pairs = ids.slice(1).map((id, i) => ids[i] + ">" + id);
+    if (!pairs.length || !pairs.every((pair) => valid.has(pair))) return [];
+    return [{ name, nodes: new Set(ids), edges: new Set(pairs) }];
+  });
 }

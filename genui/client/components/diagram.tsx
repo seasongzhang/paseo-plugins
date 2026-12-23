@@ -2,7 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, Modal, ScrollView as SheetScrollView } from "@getpaseo/plugin/client/react-native";
 import React, { useMemo, useState } from "react";
 import { LayoutChangeEvent, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { parseFlowchart, type Flowchart, type NodeShape } from "../../shared/diagram/flowchart";
+import { flowRoutes, parseFlowchart, type Flowchart, type NodeShape } from "../../shared/diagram/flowchart";
 import {
   EDGE_LABEL_FONT,
   layoutFlowchart,
@@ -19,7 +19,7 @@ import { MarkdownText } from "../markdown";
 import { RenderNode } from "../node-renderer";
 import { useUiRuntime } from "../runtime";
 
-const ARROW = 4;
+type Route = ReturnType<typeof flowRoutes>[number];
 const MIN_MEASURABLE = 120;
 
 type ParsedDiagram =
@@ -43,9 +43,7 @@ function parseDiagram(source: string): ParsedDiagram {
 }
 
 function naturalSize(parsed: DrawableDiagram): Size {
-  return parsed.kind === "flow"
-    ? { width: parsed.layout.width, height: parsed.layout.height }
-    : parsed.size;
+  return parsed.kind === "flow" ? { width: parsed.layout.width, height: parsed.layout.height } : parsed.size;
 }
 
 export function Diagram({ props }: { props: Props }) {
@@ -54,6 +52,12 @@ export function Diagram({ props }: { props: Props }) {
   const details = useMemo(() => parseDetails(props.details) ?? [], [props.details]);
   const parsed = useMemo(() => parseDiagram(source), [source]);
   const [selectedDetail, setSelectedDetail] = useState<DiagramDetail | null>(null);
+  const [routeName, setRouteName] = useState<string | null>(null);
+  const routes = useMemo(
+    () => (parsed.kind === "flow" ? flowRoutes(parsed.layout.edges, props.routes) : []),
+    [parsed, props.routes],
+  );
+  const route = routes.find((r) => r.name === routeName);
   const [showCode, setShowCode] = useState(false);
   const [popped, setPopped] = useState(false);
   const [available, setAvailable] = useState(0);
@@ -78,7 +82,8 @@ export function Diagram({ props }: { props: Props }) {
   }
 
   const natural = naturalSize(parsed);
-  const baseScale = available > MIN_MEASURABLE ? Math.min(1.15, Math.max(0.55, available / natural.width)) : 1;
+  const baseScale =
+    available > MIN_MEASURABLE ? Math.min(1.15, Math.max(0.55, available / natural.width)) : 1;
   const fitZoom = fitRowZoom(baseScale, natural.width, available);
   const scale = baseScale * zoom;
   const box = {
@@ -93,6 +98,29 @@ export function Diagram({ props }: { props: Props }) {
 
   return (
     <View style={{ gap: 8 }}>
+      {routes.length > 0 && (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          {[undefined, ...routes].map((r) => (
+            <Pressable
+              key={r ? "route:" + r.name : "all"}
+              accessibilityRole="button"
+              accessibilityState={{ selected: r === route }}
+              onPress={() => setRouteName(r?.name ?? null)}
+              style={{
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: r === route ? theme.colors.accent : theme.colors.border,
+              }}
+            >
+              <Text style={{ color: r === route ? theme.colors.accent : theme.colors.foreground }}>
+                {r?.name ?? "全部路径"}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 6 }}>
         <Pressable
           accessibilityRole="button"
@@ -188,6 +216,7 @@ export function Diagram({ props }: { props: Props }) {
               }}
             >
               <Drawing
+                route={route}
                 parsed={parsed}
                 theme={theme}
                 details={details}
@@ -240,6 +269,7 @@ export function Diagram({ props }: { props: Props }) {
           <Modal.Content>
             <SheetScrollView horizontal>
               <Drawing
+                route={route}
                 parsed={parsed}
                 theme={theme}
                 details={details}
@@ -257,12 +287,14 @@ export function Diagram({ props }: { props: Props }) {
 }
 
 function Drawing({
+  route,
   parsed,
   theme,
   details,
   selectedKey,
   onSelectDetail,
 }: {
+  route?: Route;
   parsed: DrawableDiagram;
   theme: PluginTheme;
   details: readonly DiagramDetail[];
@@ -272,14 +304,26 @@ function Drawing({
   if (parsed.kind === "flow") {
     return (
       <View style={{ width: parsed.layout.width, height: parsed.layout.height, paddingBottom: 4 }}>
-        {parsed.layout.edges.map((edge, index) => (
-          <EdgeView key={index} edge={edge} theme={theme} />
-        ))}
+        {[...parsed.layout.edges]
+          .sort((a, b) => {
+            const priority = (e: LaidOutEdge) =>
+              (route?.edges.has(e.from + ">" + e.to) ? 2 : 0) + Number(e.returnEdge);
+            return priority(a) - priority(b);
+          })
+          .map((edge, index) => (
+            <EdgeView
+              key={index}
+              edge={edge}
+              theme={theme}
+              active={route?.edges.has(edge.from + ">" + edge.to)}
+            />
+          ))}
         {parsed.layout.nodes.map((node) => {
           const detail = detailFor(details, node.id, node.label);
           return (
             <NodeView
               key={node.id}
+              active={route?.nodes.has(node.id)}
               node={node}
               theme={theme}
               hasDetail={detail !== null}
@@ -304,28 +348,28 @@ function radiusFor(shape: NodeShape, node: LaidOutNode): number {
 }
 
 function NodeView({
+  active,
   node,
   theme,
   hasDetail,
   selected,
   onPress,
 }: {
+  active?: boolean;
   node: LaidOutNode;
   theme: PluginTheme;
   hasDetail: boolean;
   selected: boolean;
   onPress(): void;
 }) {
-  const borderColor = selected
-    ? theme.colors.accent
-    : hasDetail
-      ? theme.colors.accent
-      : theme.colors.border;
+  const borderColor =
+    selected || active ? theme.colors.accent : hasDetail ? theme.colors.accent : theme.colors.border;
 
   const content = (
     <View
       style={{
         position: "absolute",
+        opacity: active === false ? 0.28 : 1,
         left: node.x,
         top: node.y,
         width: node.width,
@@ -362,8 +406,10 @@ function NodeView({
   );
 }
 
-function EdgeView({ edge, theme }: { edge: LaidOutEdge; theme: PluginTheme }) {
-  const color = theme.colors.foregroundMuted;
+function EdgeView({ edge, theme, active }: { edge: LaidOutEdge; theme: PluginTheme; active?: boolean }) {
+  const color = edge.returnEdge ? "#d97706" : active ? theme.colors.accent : theme.colors.foregroundMuted;
+  const opacity = active === false ? 0.2 : 1;
+  const tip = edge.arrowAt;
   return (
     <>
       {edge.segments.map((seg, i) => (
@@ -371,6 +417,7 @@ function EdgeView({ edge, theme }: { edge: LaidOutEdge; theme: PluginTheme }) {
           key={i}
           style={{
             position: "absolute",
+            opacity,
             left: seg.x,
             top: seg.y,
             width: seg.width,
@@ -379,23 +426,32 @@ function EdgeView({ edge, theme }: { edge: LaidOutEdge; theme: PluginTheme }) {
           }}
         />
       ))}
-      {edge.arrowAt ? (
+      {tip && (
         <View
           style={{
             position: "absolute",
-            left: edge.arrowAt.x - ARROW,
-            top: edge.arrowAt.y - ARROW,
-            width: ARROW * 2,
-            height: ARROW * 2,
-            borderRadius: ARROW,
-            backgroundColor: color,
+            opacity,
+            width: 0,
+            height: 0,
+            left: tip.x - (tip.direction === "right" ? 10 : tip.direction === "left" ? 0 : 5),
+            top: tip.y - (tip.direction === "down" ? 10 : tip.direction === "up" ? 0 : 5),
+            borderWidth: 5,
+            borderColor: "transparent",
+            ...(tip.direction === "down"
+              ? { borderTopWidth: 10, borderBottomWidth: 0, borderTopColor: color }
+              : tip.direction === "up"
+                ? { borderBottomWidth: 10, borderTopWidth: 0, borderBottomColor: color }
+                : tip.direction === "right"
+                  ? { borderLeftWidth: 10, borderRightWidth: 0, borderLeftColor: color }
+                  : { borderRightWidth: 10, borderLeftWidth: 0, borderRightColor: color }),
           }}
         />
-      ) : null}
+      )}
       {edge.label && edge.labelAt ? (
         <View
           style={{
             position: "absolute",
+            opacity,
             left: edge.labelAt.x - edge.labelAt.width / 2,
             top: edge.labelAt.y - edge.labelAt.height / 2,
             width: edge.labelAt.width,
@@ -407,10 +463,9 @@ function EdgeView({ edge, theme }: { edge: LaidOutEdge; theme: PluginTheme }) {
           <Text
             numberOfLines={1}
             style={{
-              color: theme.colors.foregroundMuted,
-              backgroundColor: theme.colors.surface1,
+              color,
               fontSize: EDGE_LABEL_FONT,
-              paddingHorizontal: 4,
+              paddingHorizontal: 2,
             }}
           >
             {edge.label}
@@ -463,7 +518,10 @@ function SequenceView({
               paddingHorizontal: 6,
             }}
           >
-            <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>
+            <Text
+              numberOfLines={1}
+              style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}
+            >
               {col.label}
             </Text>
           </View>
