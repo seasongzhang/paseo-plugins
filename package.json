@@ -1,0 +1,26 @@
+{
+  "name": "better-paseo-antigravity",
+  "private": true,
+  "version": "0.15.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.client.json --noEmit",
+    "test": "node --import tsx --import ./tests/windows-helper.setup.ts --test tests/*.test.ts",
+    "test:coverage": "node --import tsx --import ./tests/windows-helper.setup.ts --test --experimental-test-coverage --test-coverage-include=\"server/**/*.ts\" --test-coverage-include=\"shared/**/*.ts\" --test-coverage-include=\"client/messages.ts\" --test-coverage-lines=95 --test-coverage-branches=90 --test-coverage-functions=92 tests/*.test.ts",
+    "test:questions": "node --import tsx --import ./tests/sdk-current/register.ts --import ./tests/windows-helper.setup.ts --test tests/elicitation*.integration.ts tests/stop-pressure.test.ts",
+    "test:current": "node --import tsx --import ./tests/sdk-current/register.ts --import ./tests/windows-helper.setup.ts --test tests/*.test.ts tests/elicitation*.integration.ts tests/sdk-current/*.integration.ts",
+    "test:coverage:current": "node --import tsx --import ./tests/sdk-current/register.ts --import ./tests/windows-helper.setup.ts --test --experimental-test-coverage --test-coverage-include=\"server/**/*.ts\" --test-coverage-include=\"shared/**/*.ts\" --test-coverage-include=\"client/messages.ts\" --test-coverage-lines=95 --test-coverage-branches=90 --test-coverage-functions=92 tests/*.test.ts tests/elicitation*.integration.ts tests/sdk-current/*.integration.ts",
+    "test:live": "node --import tsx scripts/live.ts",
+    "test:live:mcp-proxy": "node --import tsx scripts/live-mcp-proxy.ts"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.17.3",
+    "@types/node": "^24",
+    "@types/react": "~19.2.18",
+    "react": "19.1.0",
+    "react-native": "0.81.5",
+    "tsx": "4.20.6",
+    "typescript": "~5.9.3",
+    "zod": "^4.4.3"
+  }
+}
