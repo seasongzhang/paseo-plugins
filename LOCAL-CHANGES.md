@@ -29,6 +29,11 @@
 - 这些插件以**目录源**安装（`~/.paseo/config.json` 的 `plugins.<id>.path` 指向本仓库子目录），`paseo plugin update` 不会更新它们；改完 `paseo plugin reload <id>`（先 miniclaw 再 SMEC23-0004）。
 - 相关运行配置（2026-12-21 已同步双机）：`upgradeMarkdownTables: true`（修复后重新开启）；`appendSystemPrompt` 的可视化分工说明已更新为不再禁用普通 Markdown 表格自动升级。
 
+## better-paseo-antigravity
+
+- **纳入（2026-12-25）**：上游 `robbin/paseo-antigravity` v0.15.0（`df25923c`）作为第 6 个 fork 纳入本仓库。
+- **用量数据 `remaining_fraction` 超界导致 invalid data（2026-12-25）**：`agy -p /usage --output-format json` 在 100% 额度窗口会返回略大于 1 的 `remaining_fraction`（实测 `gemini-weekly: 1.0009487867355347`）；原 zod schema `z.number().min(0).max(1)` 拒绝整个 payload，用量面板报 `Antigravity usage returned invalid data.`。修复：schema 放宽为 `z.number().nullish()`，计算 `used` 前将 `remaining_fraction` 夹到 `[0, 1]`（>1 视为 0% 已用，<0 视为 100% 已用）。测试：`tests/usage.test.ts` 新增夹取用例；`node --import tsx ... --test tests/usage.test.ts` 87 passed；`pnpm typecheck` 通过。
+
 ## beautiful-chat
 
 - **纳入（2026-12-21）**：用户选「beautiful-chat 主导聊天」（方案 B）；作为第 5 个 fork 纳入本仓库，基于上游 v0.5.1（`2e6673d5`）。

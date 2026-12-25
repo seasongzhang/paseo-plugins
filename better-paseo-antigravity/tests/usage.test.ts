@@ -654,6 +654,20 @@ test("model-only buckets coexist with weekly and disabled periods without invent
   assert.equal(r.windows[1].resetsAt, null);
 });
 
+test("remaining fractions slightly outside 0..1 are clamped instead of rejecting the payload", async () => {
+  const groups = [
+    { name: "Gemini models", buckets: [
+      { id: "over", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 1.0009487867355347 },
+      { id: "under", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: -0.01 },
+      { id: "normal", name: "Next", window: "weekly", remaining_fraction: 0.5 },
+    ] },
+  ];
+  const r = await fetchCode(output({ status: "SUCCESS", command: { name: "usage", data: { groups } } }, 0));
+  assert.equal(r.status, "available");
+  if (r.status !== "available") return;
+  assert.deepEqual(r.windows.map(w => [w.id, w.usedPct]), [["over", 0], ["under", 100], ["normal", 50]]);
+});
+
 test("usage slots receive only their own locator; session overrides do not mutate the launch", async t => {
   const slots = ["work", "personal"].map(id => {
     const usage = new Usage();
