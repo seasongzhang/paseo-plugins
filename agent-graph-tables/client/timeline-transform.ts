@@ -35,6 +35,15 @@ export const dataViewSegmentSchema = z.discriminatedUnion("mode", [
   }),
 ]);
 
+export const genuiSegmentSchema = z.object({
+  language: z.enum(["ui", "app"]),
+  code: z.string(),
+  complete: z.boolean(),
+  raw: z.string(),
+  fenceIndex: z.number(),
+  messageId: z.string().optional(),
+});
+
 export const toolBadgeSchema = z.object({
   status: z.enum(["running", "completed", "failed", "canceled"]),
   viewId: z.string().optional(),
@@ -88,6 +97,7 @@ export function createAssistantTransformer(
     if (!segments) return;
 
     const lastIndex = segments.length - 1;
+    let fenceIndex = 0;
     const output: PluginTimelineItem[] = segments.map((seg, idx): PluginTimelineItem => {
       if (seg.kind === "markdown") {
         return {
@@ -99,6 +109,18 @@ export function createAssistantTransformer(
             phase,
             isTail: phase === "streaming" && idx === lastIndex,
           }),
+        };
+      }
+
+      if (seg.kind === "genui") {
+        return {
+          type: "plugin",
+          kind: "gt-genui",
+          version: 1,
+          data: {
+            language: seg.language, code: seg.code, complete: seg.complete, raw: seg.raw,
+            fenceIndex: fenceIndex++, ...(item.messageId ? { messageId: item.messageId } : {}),
+          },
         };
       }
 

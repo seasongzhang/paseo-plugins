@@ -18,7 +18,7 @@ import {
 } from "./client/gallery";
 import { TimelineBlockItem, TimelineTextItem } from "./client/live-ui";
 import { createGenUiFenceEmbed } from "./client/embed";
-import { publishGenUiEmbed } from "./client/embed-registry";
+import { publishGenUiEmbed, publishTimelineEmbed } from "./client/embed-registry";
 import { registerQueuePills } from "./client/queue-pill";
 import { GenUiSettingsScreen } from "./client/settings";
 
@@ -37,10 +37,14 @@ export default function contribute(client: PluginClientContext) {
 
   // Other plugins' surfaces (better-paseo's Tasks details) draw our ```ui/```app
   // fences through this entry; absent when genui is not loaded.
-  const unpublishFenceEmbed = publishGenUiEmbed({
-    apiVersion: 1,
+  const embed = {
+    apiVersion: 1 as const,
     Fence: createGenUiFenceEmbed(client, playAudio),
-  });
+  };
+  const unpublishFenceEmbed = publishGenUiEmbed(embed);
+  const unpublishTimeline = publishTimelineEmbed(embed, async () =>
+    (await client.paseo.hosts.list()).self.serverId,
+  );
 
   client.addTimelineTransformer({
     id: "genui-assistant",
@@ -173,6 +177,7 @@ export default function contribute(client: PluginClientContext) {
   });
 
   return () => {
+    unpublishTimeline();
     unpublishFenceEmbed();
     removeQueuePills();
   };

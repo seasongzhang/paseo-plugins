@@ -4,11 +4,15 @@
 
 ## agent-graph-tables
 
+- **图表后接交互卡片（2026-12-25）**。图表围栏或独立视图标记先出现时，继续由图表插件分段。后续显式标为 `ui` 或 `app` 的围栏走 `gt-genui`，由对应主机的 GenUI 组件渲染。测试覆盖多卡片、流式闭合、普通代码示例、原会话回传和无匹配主机时的 Markdown 回退。GenUI 先出现时沿用旧规则。
+
 - **让位 genui（2026-12-21）**：`shared/parser.ts` 新增 `genuiClaimsBeforeGraphTables()`；`client/timeline-transform.ts` 在回复的 ```ui/```app 围栏出现在任何本插件 view 围栏 / view token 之前时直接 `return`（即使是 Markdown 表格自动升级开启的消息也交给 genui）。解决 `Agent Graph & Tables` 抢占含 ```ui 卡片的回复、把卡片显示成源码的问题。
 - **设置热更新（2026-12-21）**：`index.client.tsx` 通过 `client.paseo.observeEvents(["status.plugin_settings_changed"])` 监听设置变更并重新读取 `upgradeMarkdownTables`；读取返回前先按 `false` 处理，避免关闭该设置时启动瞬间误升级。切换开关不再需要手动 `paseo plugin reload`。
 - 测试：`tests/timeline-transform.test.ts` 新增围栏先后顺序与设置相关用例。
 
 ## genui
+
+- **按主机提供时间线嵌入组件（2026-12-25）**。按主机目录返回的本机 ID 注册各自绑定 RPC 的 Fence。图表插件订阅注册变化，支持后加载及热重载。保持 Tasks 原有接口。
 
 - 2026-12-23 流程图。Diagram 支持 routes 命名路径，按空格分隔的完整节点序列高亮，回流时重复列出节点。修复紧凑虚线条件、方向箭头、条件文字避让和跨层连线占宽，回流走独立橙色通道。合并上游后核对 shared/diagram/routes.test.ts 及手机点选。旧 app 围栏的独立 JS 不受影响。
 - **向 better-paseo 任务详情提供围栏嵌入桥（2026-12-23）**：better-paseo 的 Tasks 详情「最后回复消息」用自己的 MarkdownView 渲染原文，```ui/```app 围栏显示成源码。genui 新增 `client/embed-registry.ts`（在 `globalThis.__paseo_genui_fence_embed_v1` 发布 `{ apiVersion: 1, Fence }`，清理时仅在仍指向自己时删除）、`client/embed.tsx`（`createGenUiFenceEmbed(client, playAudio)`，复用 `SpecBlockView` / `AppBlockView`，绑定 genui 自己的 `client.rpc`）、`client/rpc-bridge.ts`（`useGenUiRpc`：嵌在别的插件 surface 时用 `GenUiRpcContext` 里的 genui RPC，否则走 SDK `useRpc`；`client/loaders.ts` 17 处换用）；`index.client.tsx` 在 contribute 时发布并在 cleanup 撤回。测试：新增 `client/embed-registry.test.ts`，vitest 19 文件 158 passed，`tsc --noEmit` 通过。

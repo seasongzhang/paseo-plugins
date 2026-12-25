@@ -5,6 +5,7 @@ export type ViewFenceKind = "paseo-view" | "beluga-view" | "paseo-graph" | "belu
 
 export type MessageSegment =
   | { kind: "markdown"; text: string }
+  | { kind: "genui"; language: "ui" | "app"; code: string; complete: boolean; raw: string }
   | { kind: "token"; viewId: string }
   | { kind: "streaming-view"; fenceKind: ViewFenceKind }
   | { kind: "inline-view"; spec: ViewSpec; raw: string }
@@ -170,8 +171,7 @@ export function parseAssistantMessage(
       const marker = fenceMatch[1];
       const info = fenceMatch[2].trim().split(/\s+/)[0]?.toLowerCase() ?? "";
 
-      if (VIEW_FENCE_KINDS.has(info)) {
-        const fenceKind = info as ViewFenceKind;
+      if (VIEW_FENCE_KINDS.has(info) || info === "ui" || info === "app") {
         const fenceChar = marker[0];
         const fenceLen = marker.length;
         const bodyLines: string[] = [];
@@ -195,6 +195,17 @@ export function parseAssistantMessage(
         flushMarkdown();
         hasSpecialContent = true;
 
+        if (info === "ui" || info === "app") {
+          const end = closed ? j + 1 : lines.length;
+          segments.push({
+            kind: "genui", language: info, code: bodyLines.join("\n"),
+            complete: closed, raw: lines.slice(i, end).join("\n"),
+          });
+          i = end;
+          continue;
+        }
+
+        const fenceKind = info as ViewFenceKind;
         if (!closed && phase === "streaming") {
           segments.push({ kind: "streaming-view", fenceKind });
           i = lines.length;

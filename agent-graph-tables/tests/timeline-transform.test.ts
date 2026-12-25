@@ -9,7 +9,18 @@ vi.mock("react-native", () => ({
   TextInput: "TextInput",
 }));
 
+vi.mock("react", async importOriginal => ({
+  ...await importOriginal<typeof import("react")>(),
+  useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
+}));
+
+const { send, ref } = vi.hoisted(() => {
+  const send = vi.fn();
+  return { send, ref: vi.fn(() => ({ send })) };
+});
+
 vi.mock("@getpaseo/plugin/client", () => ({
+  usePaseo: () => ({ agents: { ref } }),
   useSettings: vi.fn(),
   useRpc: vi.fn(),
   openExternalUrl: vi.fn(),
@@ -38,9 +49,11 @@ import {
   registerFullScreenOpener,
 } from "../client/viewer-store";
 import contribute from "../index.client";
+import { GenUiSegmentRenderer } from "../client/timeline-renderers";
 import {
   createAssistantTransformer,
   dataViewSegmentSchema,
+  genuiSegmentSchema,
   markdownSegmentSchema,
   toolBadgeSchema,
   transformAssistantMessage,
@@ -228,13 +241,13 @@ describe("timeline transformers", () => {
       phase: "complete",
       item: { type: "assistant_message", text: `${view}\n\n${ui}` },
     });
-    expect(viewFirst?.items.map((i) => i.kind)).toEqual(["gt-view", "gt-markdown"]);
+    expect(viewFirst?.items.map((i) => i.kind)).toEqual(["gt-view", "gt-genui"]);
 
     const tokenFirst = transform({
       phase: "complete",
       item: { type: "assistant_message", text: `<<paseo-view:v_1>>\n${ui}` },
     });
-    expect(tokenFirst?.items.map((i) => i.kind)).toEqual(["gt-view", "gt-markdown"]);
+    expect(tokenFirst?.items.map((i) => i.kind)).toEqual(["gt-view", "gt-genui"]);
 
     // A ```ui fence inside a code sample is not a genui fence.
     const mdTable = "| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |";
@@ -244,6 +257,63 @@ describe("timeline transformers", () => {
       item: { type: "assistant_message", text: `${mdTable}\n\n${fenced}` },
     });
     expect(plain?.items.map((i) => i.kind)).toEqual(["gt-view", "gt-markdown"]);
+  });
+
+  it("preserves confirmation cards after a report, including a streaming second block", () => {
+    const code = 'Card("下一步确认", [Row([Button("确认", Send("确认"))]), Other("补充")])';
+    const text = [
+      "<<paseo-view:report>>", "## 下一步确认", "```ui", code, "```",
+      "说明", "~~~APP", "<p>preview</p>",
+    ].join("\n");
+    const transform = createAssistantTransformer(() => false);
+    const item = { type: "assistant_message" as const, messageId: "report-1", text };
+    const result = transform({ item, phase: "streaming" });
+    expect(result?.items.map(i => i.kind)).toEqual([
+      "gt-view", "gt-markdown", "gt-genui", "gt-markdown", "gt-genui",
+    ]);
+    expect(result?.items[2].data).toMatchObject({
+      code, language: "ui", messageId: "report-1", complete: true, fenceIndex: 0,
+    });
+    expect(result?.items[4].data).toMatchObject({
+      code: "<p>preview</p>", language: "app", complete: false, fenceIndex: 1,
+    });
+    const done = transform({ item: { ...item, text: text + "\n~~~" }, phase: "complete" });
+    expect(done?.items[4].data).toMatchObject({ complete: true, fenceIndex: 1 });
+    expect(done?.items.every(i => isStrictTimelineData(i.data))).toBe(true);
+  });
+
+  it("embeds only the matching host and sends button replies to the original agent", async () => {
+    const raw = '```ui\nCard("确认", [Button("好")])\n```';
+    const result = transformAssistantMessage({
+      phase: "complete",
+      item: { type: "assistant_message", text: "<<view:kpi>>\n" + raw, messageId: "m1" },
+    });
+    const data = genuiSegmentSchema.parse(result?.items[1].data);
+    const props = {
+      item: { ...result?.items[1], data }, host: { id: "A" }, agentId: "report",
+      layout: { platform: "android", compact: true },
+    } as Parameters<typeof GenUiSegmentRenderer>[0];
+    const { hosts } = (globalThis as typeof globalThis & {
+      __paseo_genui_host_embeds_v1: { hosts: Map<string, unknown> };
+    }).__paseo_genui_host_embeds_v1;
+    const Fence = () => null;
+    hosts.set("B", { apiVersion: 1, Fence: () => null });
+    try {
+      expect(GenUiSegmentRenderer(props).props.children).toBe(raw);
+      hosts.set("A", { apiVersion: 1, Fence });
+      const live = GenUiSegmentRenderer(props);
+      expect(live.type).toBe(Fence);
+      expect(live.props).toMatchObject({
+        stateKey: "paseo.genui:report:m1:0", platform: "android", compact: true,
+      });
+      expect(send).not.toHaveBeenCalled();
+      await live.props.send("好");
+      expect(ref).toHaveBeenCalledWith("report");
+      expect(send).toHaveBeenCalledWith("好", { activeTurnBehavior: "steer" });
+    } finally {
+      hosts.delete("A");
+      hosts.delete("B");
+    }
   });
 
   it("yields a fenced reply to genui even when the table upgrade is off", () => {
@@ -387,7 +457,7 @@ describe("timeline transformers", () => {
     const cleanup = contribute(mockClient as never);
     expect(typeof cleanup).toBe("function");
     expect(calls.transformers).toEqual(["assistant-views", "show-view-tool-calls"]);
-    expect(calls.renderers).toEqual(["gt-markdown", "gt-view", "gt-tool-badge"]);
+    expect(calls.renderers).toEqual(["gt-markdown", "gt-view", "gt-genui", "gt-tool-badge"]);
     expect(calls.screens).toEqual(["viewer"]);
     expect(calls.settings).toEqual(["graph-tables"]);
     expect(calls.panels).toEqual(["views"]);

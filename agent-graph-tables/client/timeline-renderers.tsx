@@ -1,7 +1,7 @@
 import type { PluginTimelineItemProps } from "@getpaseo/plugin/client";
-import { useSettings } from "@getpaseo/plugin/client";
+import { usePaseo, useSettings } from "@getpaseo/plugin/client";
 import { Icon, Markdown, Modal, StreamedText } from "@getpaseo/plugin/client/ui";
-import { useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore, type ComponentType } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { z } from "zod";
 import type { DataRow } from "../shared/query-engine";
@@ -9,6 +9,7 @@ import { pluginSettings } from "../shared/settings";
 import type { ColumnSpec, ViewSpec } from "../shared/view-schema";
 import type {
   dataViewSegmentSchema,
+  genuiSegmentSchema,
   markdownSegmentSchema,
   toolBadgeSchema,
 } from "./timeline-transform";
@@ -27,6 +28,52 @@ export function MarkdownSegmentRenderer({
     return <StreamedText text={text} phase="streaming" />;
   }
   return <Markdown>{text}</Markdown>;
+}
+
+// The two client bundles compile independently. Match the host-scoped contract
+// in genui/client/embed-registry.ts and subscribe even if GenUI loads second.
+type GenUiData = z.output<typeof genuiSegmentSchema>;
+type Embed = {
+  apiVersion: 1;
+  Fence: ComponentType<Pick<GenUiData, "code" | "language" | "complete"> &
+    Pick<PluginTimelineItemProps, "agentId" | "theme"> & PluginTimelineItemProps["layout"] & {
+      stateKey: string;
+      send(text: string): Promise<void>;
+    }>;
+};
+type HostEmbeds = { hosts: Map<string, Embed>; listeners: Set<() => void> };
+const holder = globalThis as typeof globalThis & { __paseo_genui_host_embeds_v1?: HostEmbeds };
+const embeds: HostEmbeds = holder.__paseo_genui_host_embeds_v1 ??= { hosts: new Map(), listeners: new Set() };
+
+function subscribeEmbeds(notify: () => void) {
+  embeds.listeners.add(notify);
+  return () => { embeds.listeners.delete(notify); };
+}
+
+export function GenUiSegmentRenderer({
+  item, agentId, host, theme, layout, timestamp,
+}: PluginTimelineItemProps<GenUiData>) {
+  const paseo = usePaseo();
+  const api = useSyncExternalStore(subscribeEmbeds, () => embeds.hosts.get(host.id));
+  const { language, code, complete, raw, messageId, fenceIndex } = item.data;
+  if (api?.apiVersion !== 1 || typeof api.Fence !== "function") return <Markdown>{raw}</Markdown>;
+  const stateKey = `paseo.genui:${agentId}:${messageId ?? timestamp.getTime()}:${fenceIndex}`;
+  return (
+    <api.Fence
+      key={stateKey}
+      language={language}
+      code={code}
+      complete={complete}
+      agentId={agentId}
+      theme={theme}
+      compact={layout.compact}
+      platform={layout.platform}
+      stateKey={stateKey}
+      send={async text => {
+        await paseo.agents.ref(agentId).send(text, { activeTurnBehavior: "steer" });
+      }}
+    />
+  );
 }
 
 function GfmTableRenderer({

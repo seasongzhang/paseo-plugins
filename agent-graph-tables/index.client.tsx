@@ -9,12 +9,14 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { GraphTablesSettingsScreen } from "./client/settings-screen";
 import {
   DataViewRenderer,
+  GenUiSegmentRenderer,
   MarkdownSegmentRenderer,
   ToolBadgeRenderer,
 } from "./client/timeline-renderers";
 import {
   createAssistantTransformer,
   dataViewSegmentSchema,
+  genuiSegmentSchema,
   markdownSegmentSchema,
   toolBadgeSchema,
   transformShowViewToolCall,
@@ -90,6 +92,13 @@ export default function contribute(client: PluginClientContext) {
     version: 1,
     schema: dataViewSegmentSchema,
     Component: DataViewRenderer,
+  });
+
+  client.addTimelineRenderer({
+    kind: "gt-genui",
+    version: 1,
+    schema: genuiSegmentSchema,
+    Component: GenUiSegmentRenderer,
   });
 
   client.addTimelineRenderer({
