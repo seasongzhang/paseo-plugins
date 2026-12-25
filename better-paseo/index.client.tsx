@@ -29,6 +29,7 @@ import { externalHistoryRows } from "./client/external-history";
 import { embeddedFontsRpc } from "./shared/font-rpc";
 import { markBitmapsRpc } from "./shared/mark-rpc";
 import { setMarkLoader } from "./client/components/marks";
+import { contributeHandoff } from "./client/handoff-screen";
 import { contributeTasks } from "./client/tasks/contribute";
 import { registerImageFilePanel } from "./client/details/image-file-panel";
 import { registerTextFilePanel } from "./client/details/text-file-panel";
@@ -325,6 +326,7 @@ export default function contribute(hostContext: PluginClientContext) {
   // The Tasks board: a screen, its sidebar entry and a Command Center item;
   // its options are the Tasks half of the settings page (docs/tasks-board.md).
   const removeTasks = contributeTasks(client);
+  const removeHandoff = contributeHandoff(client);
   // Paseo 0.21+: DocumentFrame PDF preview panel for workspace .pdf files.
   const removePdfFilePanel = registerPdfFilePanel(client);
   const removeHtmlFilePanel = registerHtmlFilePanel(client);
@@ -346,6 +348,7 @@ export default function contribute(hostContext: PluginClientContext) {
     removeMarkdownFilePanel?.();
     removeTextFilePanel?.();
     removeImageFilePanel?.();
+    removeHandoff();
     removeTasks();
     removeSettings();
     removeUpdateIndicator?.();

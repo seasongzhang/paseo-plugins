@@ -24,6 +24,8 @@
 
 ## better-paseo
 
+- **跨机交接（2026-12-25）**。会话命令 `/bp-handoff` 和命令中心的「跨机交接」共用客户端页面。用户选择已连接主机后，客户端从源时间线提取有限文字供审阅，不经过源模型。发送前复查消息版本及目标状态，可选择新建或复用同目录空闲会话。目标主机无需安装此插件。无后台自动转发、跨主机凭据或会话数据库复制。
+
 - **Tasks 详情消息内渲染 Gen-UI 卡片（2026-12-23）**：新增 `client/components/markdown/render/genui-embed.tsx`（读取 genui 发布的 `globalThis.__paseo_genui_fence_embed_v1`，提供 `GenUiEmbedContext` 作用域与 `genuiStateKey` 稳定状态键）；`client/components/markdown/render/code-block.tsx` 在 `assistantReply` 且存在作用域、genui 已加载（apiVersion=1）时，把 ```ui/```app 围栏交给 genui 渲染（genui 缺失/版本不符/无作用域时仍退回原代码块）；`client/tasks/cards/detail-cards.tsx` 的 `TaskDetailCardsProps` 增加可选 `sendMessage`，`TimelineTextBody` 为 `detail-message` 提供 `GenUiEmbedContext`（受 `preferences.liveUiReplies` 控制）；`client/tasks/board/details-sidebar.tsx` 与 `client/tasks/board/phone-board.tsx` 通过 `cardApi(board.paseo, card).agents.ref(card.id).send(text, { activeTurnBehavior: "steer" })` 提供发送（交互按钮回传当前 agent）。测试：新增 `test/unit/markdown-genui-embed.test.tsx`（5 个用例）；`tsc --noEmit` 通过；better-paseo 单元套件 426 passed、1 个既有失败 `check-privacy.test.ts`（monorepo 下扫到其他 fork 的 home-path/email/private-ip，非本次文件）。
 - **CJK 加粗修复（2026-12-21）**：新增 `client/components/markdown/cjk-emphasis.ts` 的 `cjkStrongTokenizer`，并在 `client/components/markdown/lex.ts` 的 inline 扩展首位注册。CommonMark 在结束 `**` 前是标点、后紧跟文字（如 `**滨江铂金岛最突出。**安全触板`）时不会闭合强调；该 tokenizer 只在「前是标点 + 后是 CJK 字母」这一 case 下补上闭合（`__` 同理），ASCII 与普通强调仍走 marked 原规则。
 - 测试：`test/unit/markdown-cjk-strong.test.ts`（10 个用例）；`markdown-*` 全部 40 个单测通过。

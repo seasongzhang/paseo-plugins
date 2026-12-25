@@ -75,6 +75,8 @@ function fakeClient(read: () => unknown, readTranslation?: () => unknown) {
     },
     addTimelineRenderer: () => () => {},
     addSlashCommand: () => () => {},
+    addScreen: () => () => {},
+    addCommandCenterItem: () => () => {},
   };
   const active = (id: string) => registrations.filter((entry) => entry.id === id && !entry.removed);
   return { client, rpc, registrations, active, push, observers };
