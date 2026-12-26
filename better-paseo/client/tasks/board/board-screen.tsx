@@ -21,8 +21,9 @@ import { BOARD_STRINGS } from "./strings";
 import { useBoard, type BoardLayoutHandlers } from "./use-board";
 import { BoardProjectIcons } from "../cards/project-icon";
 import { TaskQuestionDialog } from "../cards/question-dialog";
-import { consumeBoardOpenTarget } from "./params";
+import { consumeBoardOpenTarget, hasPendingBoardOpen } from "./params";
 import { openedTask } from "../data";
+import { BoardOldestReviewHandler, useReviewShortcutReady } from "../open-oldest-review";
 
 /**
  * The Tasks board (`addScreen` id `tasks`): the lanes side by side, scrolling
@@ -44,6 +45,7 @@ export function TasksBoardScreen(props: PluginScreenProps) {
   const navigation = props.navigation;
   const paseo = usePaseo();
   const token = props.params.openRequest;
+  const pendingOpen = hasPendingBoardOpen(props.host.id, token);
   useEffect(() => {
     const target = consumeBoardOpenTarget(props.host.id, token);
     if (!target) return;
@@ -58,6 +60,7 @@ export function TasksBoardScreen(props: PluginScreenProps) {
     navigation.openAgent({ agentId: target.agentId });
     openedTask(paseo, target.agentId);
   }, [props.host.id, token, navigation, toast, language, paseo]);
+  if (pendingOpen && navigation) return <BoardBlank {...props} />;
   const store = useTasksEnabledStore();
   // Off, as the startup read or the settings page said: say so, and read nothing more.
   if (store.enabled === false) return <BoardOff {...props} />;
@@ -94,6 +97,7 @@ function BoardContent(props: PluginScreenProps & { setTitle?: (title: string | n
   const handlers = useRef<BoardLayoutHandlers | null>(null);
   const compact = boardIsCompact(props.layout.compact);
   const board = useBoard(props, rootRef, handlers, compact);
+  const reviewShortcutReady = useReviewShortcutReady();
   // Older hosts only support the registered screen title.
   const { setTitle } = props;
   const scope = board.params.hosts.length
@@ -111,6 +115,9 @@ function BoardContent(props: PluginScreenProps & { setTitle?: (title: string | n
         <SearchCoverageProvider cancelled={board.searchCancelled} setCancelled={board.setSearchCancelled} cancelText={board.strings.cancelSearch} resumeText={board.strings.resumeSearch} stoppedText={board.strings.searchStopped} status={board.searchStatus} historyLoading={board.searchHistoryLoading} historyError={board.tasks.historyError} retryHistory={board.tasks.clearHistoryError} historyLoadingText={board.strings.historyLoading} historyFailedText={board.strings.historyFailed} query={board.params.query} strings={board.fullConversationSearch ? board.strings.conversationSearchCoverage : board.strings.searchCoverage} fullConversation={board.fullConversationSearch} onFullConversationChange={board.setFullConversationSearch} fullConversationLabel={board.strings.fullConversationSearch} fullConversationShortLabel={board.strings.fullConversationShort} fullConversationHint={board.strings.fullConversationHint(board.fullConversationSearch)}>
           <MenuBoundsContext.Provider value={rootRef}>
             <BoardProjectIcons hostId={board.hostId}>
+              {reviewShortcutReady ? (
+                <BoardOldestReviewHandler host={props.host} navigation={props.navigation} toastMessage={board.toastMessage} />
+              ) : null}
               {layout}
               <TaskQuestionDialog store={board.questionDialog} paseo={board.paseo} cardById={board.cardById} cardOn={board.cardOn} submit={board.submitQuestions} compact={compact} onOpen={board.callbacks.onOpen} theme={props.theme} language={board.language} />
             </BoardProjectIcons>

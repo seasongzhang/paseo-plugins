@@ -276,13 +276,19 @@ export interface BoardOpenTarget {
   /** Another host's server id when opening a remote task; absent for the board's own host. */
   serverId?: string;
 }
+const ANY_OPEN_HOST = "";
 const openRequests = new Map<string, { token: string; target: BoardOpenTarget }>();
 let nextOpenRequest = 0;
 
-export function requestBoardOpen(hostId: string, agentId: string, serverId?: string): string {
+export function requestBoardOpen(hostId: string | null, agentId: string, serverId?: string): string {
   const token = `${Date.now()}-${++nextOpenRequest}`;
-  openRequests.set(hostId, { token, target: serverId ? { agentId, serverId } : { agentId } });
+  openRequests.set(hostId ?? ANY_OPEN_HOST, { token, target: serverId ? { agentId, serverId } : { agentId } });
   return token;
+}
+
+export function hasPendingBoardOpen(hostId: string, token: string | undefined): boolean {
+  if (!token) return false;
+  return openRequests.get(hostId)?.token === token || openRequests.get(ANY_OPEN_HOST)?.token === token;
 }
 
 export function consumeBoardOpen(hostId: string, token: string | undefined): string | undefined {
@@ -290,10 +296,18 @@ export function consumeBoardOpen(hostId: string, token: string | undefined): str
 }
 
 export function consumeBoardOpenTarget(hostId: string, token: string | undefined): BoardOpenTarget | undefined {
-  const request = openRequests.get(hostId);
-  if (!request || request.token !== token) return undefined;
-  openRequests.delete(hostId);
-  return request.target;
+  if (!token) return undefined;
+  const exact = openRequests.get(hostId);
+  if (exact && exact.token === token) {
+    openRequests.delete(hostId);
+    return exact.target;
+  }
+  const wildcard = openRequests.get(ANY_OPEN_HOST);
+  if (wildcard && wildcard.token === token) {
+    openRequests.delete(ANY_OPEN_HOST);
+    return wildcard.target;
+  }
+  return undefined;
 }
 
 /**

@@ -6415,6 +6415,58 @@ export function openedTask(paseo: PaseoApi, agentId: string): void {
   else void unreadClearer?.([agentId]).catch(() => {});
 }
 
+export interface TaskReviewSnapshot {
+  readonly cards: readonly TaskCard[];
+  readonly knownIds: ReadonlySet<string>;
+  readonly reviewKnown: boolean;
+}
+
+const EMPTY_REVIEW_KNOWN_IDS: ReadonlySet<string> = new Set();
+
+/** Live review cards from an existing store without opening a new subscription. */
+export function readTaskReviewSnapshot(paseo: PaseoApi): TaskReviewSnapshot {
+  const store = stores.get(baseApi(paseo));
+  if (!store) return { cards: [], knownIds: EMPTY_REVIEW_KNOWN_IDS, reviewKnown: false };
+  const snap = store.getCountLanes();
+  return { cards: snap.lanes.review.cards, knownIds: snap.knownIds, reviewKnown: snap.reviewKnown };
+}
+
+/**
+ * Resolve the host's review cards, temporarily subscribing to attention until
+ * `reviewKnown` settles (or `timeoutMs` elapses) when the store is cold.
+ */
+export function ensureTaskReviewSnapshot(paseo: PaseoApi, timeoutMs = 5_000): Promise<TaskReviewSnapshot> {
+  const store = getStore(paseo);
+  const snap = store.getCountLanes();
+  if (snap.reviewKnown) {
+    return Promise.resolve({ cards: snap.lanes.review.cards, knownIds: snap.knownIds, reviewKnown: true });
+  }
+  return new Promise<TaskReviewSnapshot>((resolve) => {
+    let settled = false;
+    let release: (() => void) | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      const next = store.getCountLanes();
+      const stop = release;
+      release = null;
+      stop?.();
+      resolve({ cards: next.lanes.review.cards, knownIds: next.knownIds, reviewKnown: next.reviewKnown });
+    };
+    release = store.subscribe(() => {
+      if (store.getCountLanes().reviewKnown) finish();
+    }, { board: false, done: false, attention: true });
+    if (store.getCountLanes().reviewKnown) {
+      finish();
+      return;
+    }
+    timer = setTimeout(finish, timeoutMs);
+  });
+}
+
 export function hasTasksHold(paseo: PaseoApi, reason: TasksHoldReason): boolean {
   return stores.get(baseApi(paseo))?.hasHold(reason) ?? false;
 }

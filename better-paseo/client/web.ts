@@ -1029,3 +1029,52 @@ export function bindDetailsEscape(node: unknown, close: () => void): () => void 
   doc.addEventListener("keydown", keydown, true);
   return () => doc.removeEventListener("keydown", keydown, true);
 }
+
+/** Active agent route parsed from `window.location.pathname` on web/desktop. */
+export function currentRouteAgent(): { serverId: string; agentId: string } | null {
+  if (Platform.OS !== "web" || typeof window === "undefined") return null;
+  const match = /^\/h\/([^/]+)\/agent\/([^/]+)/.exec(window.location.pathname);
+  if (!match) return null;
+  try {
+    const serverId = decodeURIComponent(match[1]!);
+    const agentId = decodeURIComponent(match[2]!);
+    return serverId && agentId ? { serverId, agentId } : null;
+  } catch {
+    return null;
+  }
+}
+
+let fallbackToastTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Lightweight DOM toast fallback when an action runs with no mounted ToastProvider. Web only. */
+export function showWebFallbackToast(message: string, durationMs = 2800): void {
+  if (Platform.OS !== "web" || typeof document === "undefined" || !document.body) return;
+  let el = document.querySelector<HTMLElement>('[data-better-paseo-toast="1"]');
+  if (!el) {
+    el = document.createElement("div");
+    el.setAttribute("data-better-paseo-toast", "1");
+    el.setAttribute("role", "status");
+    el.setAttribute("aria-live", "polite");
+    el.style.position = "fixed";
+    el.style.left = "50%";
+    el.style.bottom = "28px";
+    el.style.transform = "translateX(-50%)";
+    el.style.zIndex = "99999";
+    el.style.pointerEvents = "none";
+    el.style.padding = "8px 16px";
+    el.style.borderRadius = "9999px";
+    el.style.backgroundColor = "rgba(24, 24, 27, 0.92)";
+    el.style.color = "#f4f4f5";
+    el.style.fontSize = "13px";
+    el.style.lineHeight = "18px";
+    el.style.fontWeight = "500";
+    el.style.boxShadow = "0 4px 16px rgba(0, 0, 0, 0.28)";
+    document.body.appendChild(el);
+  }
+  el.textContent = message;
+  if (fallbackToastTimer !== null) clearTimeout(fallbackToastTimer);
+  fallbackToastTimer = setTimeout(() => {
+    fallbackToastTimer = null;
+    el?.remove();
+  }, durationMs);
+}

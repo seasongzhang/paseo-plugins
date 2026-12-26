@@ -35,6 +35,7 @@ import { clearedParams } from "./filter-options";
 import { questionDialogStore, type QuestionDialogState, type QuestionDialogStore } from "../actions/question-dialog";
 import { submitQuestion } from "../actions/submit-question";
 import { TaskQuestionDialog } from "../cards/question-dialog";
+import { SidebarOldestReviewHandler } from "../open-oldest-review";
 import { tasksAvailabilityRpc, unavailableTask } from "../../../shared/task-availability";
 
 /** The board's screen id; mirrors `TASKS_SCREEN_ID` in `contribute.tsx`, which imports this file. */
@@ -60,14 +61,15 @@ export function TasksSidebarEntry(props: PluginSidebarItemProps & { placeholder?
   const language = useTasksLanguage();
   if (!settings) return props.placeholder ?? null;
   if (!settings.enabled) return null;
+  const reviewHandler = <SidebarOldestReviewHandler host={props.host} openScreen={props.openScreen} />;
   // Wait for the device opt-out and count mode before subscribing (#94).
-  if (!device.ready && !device.error) return <TasksRow {...props} label={BOARD_STRINGS[language].name} />;
+  if (!device.ready && !device.error) return <><TasksRow {...props} label={BOARD_STRINGS[language].name} />{reviewHandler}</>;
   loadMark("sidebar.full");
   const overview = overviewSupported && device.sidebarOverview;
   const label = BOARD_STRINGS[language].name;
   const countMode = settings.sidebar.count;
-  if (!overview && countMode === "none") return <TasksRow {...props} label={label} />;
-  return <ActiveSidebarEntry {...props} label={label} settings={settings} overview={overview} mode={countMode === "none" ? "all" : countMode} />;
+  if (!overview && countMode === "none") return <><TasksRow {...props} label={label} />{reviewHandler}</>;
+  return <><ActiveSidebarEntry {...props} label={label} settings={settings} overview={overview} mode={countMode === "none" ? "all" : countMode} />{reviewHandler}</>;
 }
 
 /**
