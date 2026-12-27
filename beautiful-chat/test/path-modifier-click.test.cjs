@@ -85,6 +85,8 @@ class FakeElement {
       if (part === "[data-bcagent]" && this.attrs.has("data-bcagent")) return true;
       if (part === "[data-cp-file-src]" && this.attrs.has("data-cp-file-src")) return true;
       if (part === "a[href]" && this.tagName === "A" && this.attrs.has("href")) return true;
+      if (part === "a" && this.tagName === "A") return true;
+      if (part === '[role="link"]' && this.attrs.get("role") === "link") return true;
       if (part === '[data-testid="assistant-message"]' && this.attrs.get("data-testid") === "assistant-message") return true;
       if (part === '[data-testid="agent-chat-scroll"]' && this.attrs.get("data-testid") === "agent-chat-scroll") return true;
     }
@@ -170,11 +172,14 @@ function createFakeDom(pathname = "/h/srv_local/agent/agent_1") {
       );
     },
     dispatchClick(event) {
-      const list = [...(docListeners.get("click") ?? [])];
-      for (const { fn } of list) fn(event);
+      const list = [...(winListeners.get("click") ?? []), ...(docListeners.get("click") ?? [])];
+      for (const item of list) {
+        if (typeof item === "function") item(event);
+        else item.fn(event);
+      }
     },
     clickListenerCount() {
-      return (docListeners.get("click") ?? []).length;
+      return (winListeners.get("click") ?? []).length + (docListeners.get("click") ?? []).length;
     },
   };
   const win = {
@@ -183,21 +188,24 @@ function createFakeDom(pathname = "/h/srv_local/agent/agent_1") {
     innerHeight: 800,
     setTimeout: () => 1,
     clearTimeout: () => {},
-    addEventListener(type, fn) {
+    addEventListener(type, fn, capture) {
       const list = winListeners.get(type) ?? [];
-      list.push(fn);
+      list.push({ fn, capture: Boolean(capture) });
       winListeners.set(type, list);
     },
-    removeEventListener(type, fn) {
+    removeEventListener(type, fn, capture) {
       const list = winListeners.get(type) ?? [];
-      winListeners.set(type, list.filter((f) => f !== fn));
+      winListeners.set(
+        type,
+        list.filter((item) => item.fn !== fn || item.capture !== Boolean(capture)),
+      );
     },
   };
   return { doc, win, dialogs };
 }
 
 function loadPathLinkMenu(globals = {}) {
-  delete globalThis.__beautifulChatPathModClickV1;
+  delete globalThis.__beautifulChatPathModClickV2;
   return loadTs(
     "client/components/path-link-menu.ts",
     {
@@ -294,7 +302,13 @@ test("extractDocumentPathFromElement extracts file links across all renderers an
   const genuiChild = new FakeElement("span", {}, genuiFile);
   assert.equal(extractDocumentPathFromElement(genuiChild)?.path, "/workspace/docs/notes.md");
 
-  // 5. Non-file links must return null
+  // 5. Bare <a> without href inside assistant-message & [role="link"] with aria-label
+  const bareAnchor = new FakeElement("a", { title: "/workspace/demo/report.html" }, reply);
+  assert.equal(extractDocumentPathFromElement(bareAnchor)?.path, "/workspace/demo/report.html");
+  const roleLink = new FakeElement("span", { role: "link", "aria-label": "File link: /workspace/demo/README.md" }, reply);
+  assert.equal(extractDocumentPathFromElement(roleLink)?.path, "/workspace/demo/README.md");
+
+  // 6. Non-file links must return null
   for (const href of [
     "https://example.com/report.html",
     "http://127.0.0.1:6767/api/health",
@@ -499,7 +513,9 @@ test("Multi-host registers a single capture listener and opens synced files on l
   const c1 = mod.installPathLinkMenu(remoteClient);
   const c2 = mod.installPathLinkMenu(localClient);
   assert.equal(doc.clickListenerCount(), 1, "must install only one capture listener across all hosts");
-  mod.markLocalPathHost(localClient.paseo);
+  // Even before local host renders a chat (isLocal === null), marking remote owner as isLocal=false
+  // causes the sole unmounted sibling host to be probed first for synced files!
+  mod.markLocalPathHost(remoteClient.paseo, false);
   await flush();
 
   const reply = new FakeElement("div", { "data-testid": "assistant-message" });

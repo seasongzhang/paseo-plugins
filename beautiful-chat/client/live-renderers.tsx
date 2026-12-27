@@ -307,17 +307,17 @@ export interface LiveAssistantPayload {
  * images, its own file-path links — so `assistantMarkdown` exists to hand the
  * turn back when a reply needs any of that.
  */
-const useOptionalIsLocalDaemon: () => boolean =
+const useOptionalIsLocalDaemon: () => boolean | null =
   "useIsLocalDaemon" in pluginClient &&
   typeof (pluginClient as { useIsLocalDaemon?: unknown }).useIsLocalDaemon === "function"
     ? (pluginClient as unknown as { useIsLocalDaemon: () => boolean }).useIsLocalDaemon
-    : () => false;
+    : () => null;
 
 function useMarkLocalPathHost(): void {
   const paseo = usePaseo();
   const isLocal = useOptionalIsLocalDaemon();
   useEffect(() => {
-    if (isLocal) markLocalPathHost(paseo);
+    if (isLocal !== null) markLocalPathHost(paseo, isLocal);
   }, [isLocal, paseo]);
 }
 

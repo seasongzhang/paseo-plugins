@@ -140,7 +140,7 @@ export function extractDocumentPathFromElement(target: Element | null): Extracte
     if (cleaned) return { element: marked, path: cleaned };
   }
 
-  const link = target.closest("a[href]");
+  const link = target.closest("a[href]") ?? target.closest("a");
   const cpChip =
     target.closest("[data-cp-file-src]") ??
     (link && typeof link.querySelector === "function" ? link.querySelector("[data-cp-file-src]") : null);
@@ -151,11 +151,29 @@ export function extractDocumentPathFromElement(target: Element | null): Extracte
     const isFileChip = Boolean(cpSrc);
     const inChat = Boolean(link.closest(CHAT_MESSAGE_CONTAINER));
     const isContentsLink = (link.getAttribute("style") ?? "").includes("contents");
-    const fromHref = normalizeAnchorHrefToPath(href, isFileChip || inChat || isContentsLink);
-    if (fromHref) return { element: link, path: fromHref };
+    if (href) {
+      const fromHref = normalizeAnchorHrefToPath(href, isFileChip || inChat || isContentsLink);
+      if (fromHref) return { element: link, path: fromHref };
+      // Explicit web/internal href (https://, /h/..., #...) must NOT fall back to textContent.
+      if (URI_SCHEME.test(href.trim()) || PASEO_INTERNAL_ROUTE.test(href.trim()) || href.trim().startsWith("#")) {
+        return null;
+      }
+    }
     if (cpSrc && !URI_SCHEME.test(cpSrc)) {
       const cleaned = stripSelector(decodeLocalPath(cpSrc));
       if (cleaned) return { element: link, path: cleaned };
+    }
+    if (inChat) {
+      const title = link.getAttribute("title")?.trim() ?? "";
+      const fromTitle = title ? normalizeAnchorHrefToPath(title, false) : null;
+      if (fromTitle) return { element: link, path: fromTitle };
+      const text = (link.textContent ?? "").trim();
+      if (text && !/\s/.test(text)) {
+        const fromText = normalizeAnchorHrefToPath(text, true);
+        if (fromText && (fromText.includes("/") || fromText.includes("\\") || /\.[A-Za-z0-9]{1,10}$/.test(fromText))) {
+          return { element: link, path: fromText };
+        }
+      }
     }
     return null;
   }
@@ -165,13 +183,31 @@ export function extractDocumentPathFromElement(target: Element | null): Extracte
     if (cleaned) return { element: cpChip, path: cleaned };
   }
 
+  const roleLink = target.closest('[role="link"]');
+  if (roleLink && roleLink.closest(CHAT_MESSAGE_CONTAINER)) {
+    const aria = roleLink.getAttribute("aria-label")?.trim() ?? "";
+    const ariaMatch = /^(?:File link:|Open)\s+(.+)$/i.exec(aria);
+    if (ariaMatch?.[1]) {
+      const fromAria = normalizeAnchorHrefToPath(ariaMatch[1], true);
+      if (fromAria) return { element: roleLink, path: fromAria };
+    }
+    const text = (roleLink.textContent ?? "").trim();
+    if (text && !/\s/.test(text)) {
+      const fromText = normalizeAnchorHrefToPath(text, true);
+      if (fromText && (fromText.includes("/") || fromText.includes("\\") || /\.[A-Za-z0-9]{1,10}$/.test(fromText))) {
+        return { element: roleLink, path: fromText };
+      }
+    }
+  }
+
   return null;
 }
 
 interface ModClickHostEntry {
   client: PluginClientContext;
   serverId: string | null;
-  isLocal: boolean;
+  /** true = confirmed local desktop host, false = confirmed remote, null = not yet observed */
+  isLocal: boolean | null;
   hide: () => void;
   showError: (message: string) => void;
   showOpenDialog: (policy: OpenPathPolicy, context: PathContext) => void;
@@ -181,27 +217,28 @@ interface ModClickHostEntry {
 interface ModClickCoordinator {
   entries: Map<PluginClientContext, ModClickHostEntry>;
   listener: ((event: MouseEvent) => void) | null;
+  onEvent: ((event: MouseEvent) => void) | null;
 }
 
-const MOD_CLICK_GLOBAL_KEY = "__beautifulChatPathModClickV1";
+const MOD_CLICK_GLOBAL_KEY = "__beautifulChatPathModClickV2";
 
 function getModClickCoordinator(): ModClickCoordinator {
   const g = globalThis as unknown as Record<string, ModClickCoordinator | undefined>;
   let coordinator = g[MOD_CLICK_GLOBAL_KEY];
   if (!coordinator) {
-    coordinator = { entries: new Map(), listener: null };
+    coordinator = { entries: new Map(), listener: null, onEvent: null };
     g[MOD_CLICK_GLOBAL_KEY] = coordinator;
   }
   return coordinator;
 }
 
-/** Tags a connected host's Paseo client as the local desktop daemon for local-first opening. */
-export function markLocalPathHost(paseo: unknown): void {
+/** Records whether a connected host's Paseo client is the local desktop daemon. */
+export function markLocalPathHost(paseo: unknown, isLocal = true): void {
   if (!paseo) return;
   const coordinator = getModClickCoordinator();
   for (const entry of coordinator.entries.values()) {
     if (entry.client.paseo === paseo) {
-      entry.isLocal = true;
+      entry.isLocal = isLocal;
     }
   }
 }
@@ -646,7 +683,7 @@ export function installPathLinkMenu(client: PluginClientContext): () => void {
   const hostEntry: ModClickHostEntry = {
     client,
     serverId: null,
-    isLocal: false,
+    isLocal: null,
     hide,
     showError,
     showOpenDialog,
@@ -666,7 +703,7 @@ export function installPathLinkMenu(client: PluginClientContext): () => void {
       }
     }
     for (const entry of coordinator.entries.values()) {
-      if (entry.isLocal) return entry;
+      if (entry.isLocal === true) return entry;
     }
     return coordinator.entries.values().next().value ?? null;
   };
@@ -735,9 +772,20 @@ export function installPathLinkMenu(client: PluginClientContext): () => void {
     if (ABSOLUTE_PATH.test(resolvedPath)) {
       let localHost: ModClickHostEntry | null = null;
       for (const entry of coordinator.entries.values()) {
-        if (entry.isLocal) {
+        if (entry.isLocal === true) {
           localHost = entry;
           break;
+        }
+      }
+      // If the active tab is confirmed remote (`owner.isLocal === false`) and no
+      // local host chat has mounted yet, a sole unmounted sibling host in a 2-host
+      // setup is the local desktop host — probe it read-only first.
+      if (!localHost && owner.isLocal === false) {
+        const unknownSiblings = [...coordinator.entries.values()].filter(
+          (entry) => entry !== owner && entry.isLocal === null,
+        );
+        if (unknownSiblings.length === 1) {
+          localHost = unknownSiblings[0] ?? null;
         }
       }
       if (localHost && localHost !== owner) {
@@ -805,25 +853,33 @@ export function installPathLinkMenu(client: PluginClientContext): () => void {
     }
   };
 
+  const handleClickEvent = (event: MouseEvent) => {
+    const mode = classifyModifierClick(event);
+    if (!mode) return;
+    for (const entry of coordinator.entries.values()) {
+      if (entry.isDialogOpen()) return;
+    }
+    const pathNodes = typeof event.composedPath === "function" ? event.composedPath() : [];
+    const targetEl =
+      pathNodes.map(asElement).find((node): node is Element => node !== null) ??
+      asElement(event.target);
+    const extracted = extractDocumentPathFromElement(targetEl);
+    if (!extracted) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation?.();
+    for (const entry of coordinator.entries.values()) entry.hide();
+    void dispatchModifierClick(mode, extracted);
+  };
+
+  // Always point the single window-capture listener to the newest bundle's handler.
+  coordinator.onEvent = handleClickEvent;
   if (!coordinator.listener) {
     coordinator.listener = (event: MouseEvent) => {
-      const mode = classifyModifierClick(event);
-      if (!mode) return;
-      for (const entry of coordinator.entries.values()) {
-        if (entry.isDialogOpen()) return;
-      }
-      const selection = document.getSelection?.();
-      if (selection && !selection.isCollapsed && selection.toString()) return;
-      const extracted = extractDocumentPathFromElement(asElement(event.target));
-      if (!extracted) return;
-
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation?.();
-      for (const entry of coordinator.entries.values()) entry.hide();
-      void dispatchModifierClick(mode, extracted);
+      coordinator.onEvent?.(event);
     };
-    document.addEventListener("click", coordinator.listener, true);
+    window.addEventListener("click", coordinator.listener, true);
   }
 
   document.addEventListener("contextmenu", onContextMenu, true);
@@ -837,8 +893,9 @@ export function installPathLinkMenu(client: PluginClientContext): () => void {
     disposed = true;
     coordinator.entries.delete(client);
     if (coordinator.entries.size === 0 && coordinator.listener) {
-      document.removeEventListener("click", coordinator.listener, true);
+      window.removeEventListener("click", coordinator.listener, true);
       coordinator.listener = null;
+      coordinator.onEvent = null;
     }
     if (activeMenuOpener === openForPress) activeMenuOpener = null;
     hide();

@@ -435,12 +435,14 @@ export default function contribute(server: PluginServerContext) {
         }
         enforceOpenPolicy(policy, input.confirmed);
         const launch = await openWithShell(policy.path);
+        console.log("[beautiful-chat] file.reveal", JSON.stringify({ mode: "open", launch }));
         return { revealed: policy.path, launch, policy, error: null };
       }
       const entry = await stat(target);
       const launch = entry.isDirectory()
         ? await openWithShell(target)
         : await revealWithShell(target);
+      console.log("[beautiful-chat] file.reveal", JSON.stringify({ mode: entry.isDirectory() ? "open-dir" : "reveal", launch }));
       return { ...empty, revealed: target, launch, error: null };
     } catch (error) {
       return {
