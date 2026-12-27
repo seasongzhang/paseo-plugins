@@ -1078,3 +1078,383 @@ export function showWebFallbackToast(message: string, durationMs = 2800): void {
     el?.remove();
   }, durationMs);
 }
+
+export interface LastUserPromptTarget {
+  /** Candidate `data-message-id` values (`clientMessageId`, `messageId`) in priority order. */
+  messageIds: string[];
+  /** Canonical timeline seq (matches `[data-testid="chat-outline-tick-${seq}"]` if present). */
+  seq: number | null;
+  /** Normalized whitespace snippet of the prompt text (fallback matcher). */
+  textSnippet: string;
+}
+
+export interface ChatDomSnapshot {
+  pathname: string;
+  visibleChats: Set<Element>;
+  lastUserMessages: Set<Element>;
+}
+
+const CHAT_SCROLL_SELECTOR = '[data-testid="agent-chat-scroll"]';
+const USER_MESSAGE_SELECTOR = '[data-testid="user-message"]';
+const HISTORY_ROW_SELECTOR = "[data-history-row-id]";
+const PROMPT_TOP_INSET_PX = 8;
+const PROMPT_TOLERANCE_PX = 2;
+const PROMPT_MAX_WAIT_MS = 4_000;
+const PROMPT_TARGET_WAIT_MS = 1_000;
+const PROMPT_SETTLE_STABLE_MS = 420;
+const PROMPT_MAX_SETTLE_MS = 1_800;
+const PROMPT_VIRTUAL_NUDGE_AFTER_MS = 350;
+const PROMPT_VIRTUAL_NUDGE_INTERVAL_MS = 120;
+const PROMPT_MAX_VIRTUAL_NUDGES = 15;
+const PROMPT_USER_CANCEL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+
+/** Collapse runs of whitespace so DOM text comparisons survive line wrapping. */
+export function normalizePromptSnippet(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function escapeAttrValue(value: string): string {
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+    return CSS.escape(value);
+  }
+  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+function isElementRendered(element: Element): boolean {
+  return typeof element.getClientRects === "function" && element.getClientRects().length > 0;
+}
+
+function visibleChatElements(): HTMLElement[] {
+  return Array.from(document.querySelectorAll<HTMLElement>(CHAT_SCROLL_SELECTOR)).filter(
+    (el) => isElementRendered(el) && el.clientHeight > 0,
+  );
+}
+
+function lastVisibleUserMessage(chat: Element): HTMLElement | null {
+  const nodes = chat.querySelectorAll<HTMLElement>(USER_MESSAGE_SELECTOR);
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    const node = nodes[i]!;
+    if (isElementRendered(node)) return node;
+  }
+  return null;
+}
+
+function promptScrollHolder(): { cancel: (() => void) | null } {
+  const holder = globalThis as typeof globalThis & {
+    __betterPaseoPromptScrollV1?: { cancel: (() => void) | null };
+  };
+  return (holder.__betterPaseoPromptScrollV1 ??= { cancel: null });
+}
+
+/** Cancel any active cross-host prompt-scroll job before starting a new one. */
+export function cancelPendingPromptScroll(): void {
+  const holder = promptScrollHolder();
+  const active = holder.cancel;
+  holder.cancel = null;
+  active?.();
+}
+
+/** Snapshot visible chat containers and their last prompts right before navigating. */
+export function captureChatDomSnapshot(): ChatDomSnapshot | null {
+  if (Platform.OS !== "web" || typeof document === "undefined" || typeof window === "undefined") {
+    return null;
+  }
+  const chats = visibleChatElements();
+  const visibleChats = new Set<Element>(chats);
+  const lastUserMessages = new Set<Element>();
+  for (const chat of chats) {
+    const last = lastVisibleUserMessage(chat);
+    if (last) lastUserMessages.add(last);
+  }
+  return {
+    pathname: window.location.pathname,
+    visibleChats,
+    lastUserMessages,
+  };
+}
+
+function matchesSnippet(elementText: string, snippet: string): boolean {
+  if (!snippet) return false;
+  const normalized = normalizePromptSnippet(elementText);
+  if (!normalized) return false;
+  if (normalized === snippet || normalized.startsWith(snippet)) return true;
+  return snippet.length >= 4 && normalized.includes(snippet);
+}
+
+function pickActiveChatForRecovery(
+  chats: readonly HTMLElement[],
+  beforeSnapshot: ChatDomSnapshot | null,
+  elapsedMs: number,
+): HTMLElement | null {
+  if (chats.length === 0) return null;
+  if (beforeSnapshot) {
+    const fresh = chats.find((chat) => !beforeSnapshot.visibleChats.has(chat));
+    if (fresh) return fresh;
+  }
+  const activeEl = document.activeElement;
+  if (activeEl) {
+    const focused = chats.find((chat) => chat.contains(activeEl));
+    if (focused) return focused;
+  }
+  if (chats.length === 1) {
+    const routeChanged = !beforeSnapshot || window.location.pathname !== beforeSnapshot.pathname;
+    if (routeChanged || elapsedMs >= PROMPT_VIRTUAL_NUDGE_AFTER_MS) return chats[0]!;
+  }
+  return null;
+}
+
+function findTargetInVisibleChats(
+  chats: readonly HTMLElement[],
+  target: LastUserPromptTarget | null,
+  beforeSnapshot: ChatDomSnapshot | null,
+  allowDomFallback: boolean,
+): { chat: HTMLElement; targetEl: HTMLElement } | null {
+  if (target?.messageIds.length) {
+    for (const id of target.messageIds) {
+      const selector = `[data-message-id="${escapeAttrValue(id)}"]`;
+      for (const chat of chats) {
+        const el = chat.querySelector<HTMLElement>(selector);
+        if (el && isElementRendered(el)) return { chat, targetEl: el };
+      }
+    }
+  }
+
+  if (target?.textSnippet) {
+    for (const chat of chats) {
+      const userNodes = chat.querySelectorAll<HTMLElement>(USER_MESSAGE_SELECTOR);
+      for (let i = userNodes.length - 1; i >= 0; i--) {
+        const node = userNodes[i]!;
+        if (isElementRendered(node) && matchesSnippet(node.textContent ?? "", target.textSnippet)) {
+          return { chat, targetEl: node };
+        }
+      }
+      const rows = chat.querySelectorAll<HTMLElement>(HISTORY_ROW_SELECTOR);
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const row = rows[i]!;
+        if (isElementRendered(row) && matchesSnippet(row.textContent ?? "", target.textSnippet)) {
+          return { chat, targetEl: row };
+        }
+      }
+    }
+  }
+
+  if (!allowDomFallback) return null;
+
+  const switched =
+    !beforeSnapshot ||
+    window.location.pathname !== beforeSnapshot.pathname ||
+    chats.some((chat) => {
+      if (!beforeSnapshot.visibleChats.has(chat)) return true;
+      const last = lastVisibleUserMessage(chat);
+      return last !== null && !beforeSnapshot.lastUserMessages.has(last);
+    });
+  if (!switched) return null;
+
+  let candidateChat: HTMLElement | null = null;
+  if (beforeSnapshot) {
+    candidateChat = chats.find((chat) => !beforeSnapshot.visibleChats.has(chat)) ?? null;
+  }
+  if (!candidateChat) {
+    const activeEl = document.activeElement;
+    if (activeEl) {
+      candidateChat = chats.find((chat) => chat.contains(activeEl)) ?? null;
+    }
+  }
+  if (!candidateChat && chats.length === 1) candidateChat = chats[0]!;
+  if (!candidateChat) {
+    candidateChat = chats.find((chat) => {
+      const last = lastVisibleUserMessage(chat);
+      return last !== null && (!beforeSnapshot || !beforeSnapshot.lastUserMessages.has(last));
+    }) ?? null;
+  }
+  if (!candidateChat) return null;
+  const targetEl = lastVisibleUserMessage(candidateChat);
+  return targetEl ? { chat: candidateChat, targetEl } : null;
+}
+
+function findOutlineTick(chat: HTMLElement, seq: number): HTMLElement | null {
+  const selector = `[data-testid="chat-outline-tick-${escapeAttrValue(String(seq))}"]`;
+  let node: HTMLElement | null = chat;
+  for (let depth = 0; node && depth <= 4; depth++, node = node.parentElement) {
+    const tick = node.querySelector<HTMLElement>(selector);
+    if (tick) return tick;
+  }
+  return null;
+}
+
+function nowMs(): number {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
+
+/**
+ * Scroll the newly opened chat pane so the last user prompt sits at the top edge
+ * (`8px` inset, matching Paseo's prompt-jump inset). Dispatches a synthetic upward
+ * `wheel` event before reducing `scrollTop` so Paseo 0.22 disengages stick-to-bottom.
+ */
+export function scheduleScrollToLastUserPrompt(
+  targetPromise: Promise<LastUserPromptTarget | null>,
+  beforeSnapshot: ChatDomSnapshot | null,
+): () => void {
+  if (Platform.OS !== "web" || typeof document === "undefined" || typeof window === "undefined") {
+    return () => {};
+  }
+  cancelPendingPromptScroll();
+
+  let cancelled = false;
+  let dispatchingSyntheticWheel = false;
+  let resolvedTarget: LastUserPromptTarget | null | undefined = undefined;
+  let rafId: number | null = null;
+  let firstAlignedAt: number | null = null;
+  let stableSince: number | null = null;
+  let lastScrollHeight = -1;
+  let outlineClicked = false;
+  let nudges = 0;
+  let lastNudgeAt = 0;
+  const startedAt = nowMs();
+
+  const onWheel = () => {
+    if (!dispatchingSyntheticWheel) cancel();
+  };
+  const onPointerDown = () => cancel();
+  const onTouchStart = () => cancel();
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (PROMPT_USER_CANCEL_KEYS.has(event.key)) cancel();
+  };
+
+  function cancel(): void {
+    if (cancelled) return;
+    cancelled = true;
+    if (rafId !== null && typeof window.cancelAnimationFrame === "function") {
+      window.cancelAnimationFrame(rafId);
+    }
+    rafId = null;
+    window.removeEventListener("wheel", onWheel, true);
+    window.removeEventListener("pointerdown", onPointerDown, true);
+    window.removeEventListener("touchstart", onTouchStart, true);
+    window.removeEventListener("keydown", onKeyDown, true);
+    const holder = promptScrollHolder();
+    if (holder.cancel === cancel) holder.cancel = null;
+  }
+
+  function scrollChatUpTo(chat: HTMLElement, nextScrollTop: number): void {
+    if (nextScrollTop < chat.scrollTop - 1) {
+      dispatchingSyntheticWheel = true;
+      try {
+        const wheelEvent =
+          typeof WheelEvent === "function"
+            ? new WheelEvent("wheel", { deltaY: -12, bubbles: true, cancelable: true })
+            : new Event("wheel", { bubbles: true, cancelable: true });
+        chat.dispatchEvent(wheelEvent);
+      } finally {
+        dispatchingSyntheticWheel = false;
+      }
+    }
+    chat.scrollTop = nextScrollTop;
+  }
+
+  function scheduleNext(): void {
+    if (cancelled) return;
+    if (typeof window.requestAnimationFrame === "function") {
+      rafId = window.requestAnimationFrame(step);
+    }
+  }
+
+  function step(): void {
+    rafId = null;
+    if (cancelled) return;
+    const now = nowMs();
+    const elapsed = now - startedAt;
+    if (firstAlignedAt === null && elapsed > PROMPT_MAX_WAIT_MS) {
+      cancel();
+      return;
+    }
+    if (firstAlignedAt !== null && now - firstAlignedAt > PROMPT_MAX_SETTLE_MS) {
+      cancel();
+      return;
+    }
+
+    const chats = visibleChatElements();
+    const allowFallback = resolvedTarget === null || elapsed >= PROMPT_TARGET_WAIT_MS;
+    const target = resolvedTarget === undefined ? null : resolvedTarget;
+    const hit = findTargetInVisibleChats(chats, target, beforeSnapshot, allowFallback);
+
+    if (hit) {
+      const chatRect = hit.chat.getBoundingClientRect();
+      const targetRect = hit.targetEl.getBoundingClientRect();
+      const maxScrollTop = Math.max(0, hit.chat.scrollHeight - hit.chat.clientHeight);
+      const delta = targetRect.top - chatRect.top - PROMPT_TOP_INSET_PX;
+      const desired = Math.min(maxScrollTop, Math.max(0, hit.chat.scrollTop + delta));
+      const atBottomClamp = delta > PROMPT_TOLERANCE_PX && hit.chat.scrollTop >= maxScrollTop - PROMPT_TOLERANCE_PX;
+      const aligned =
+        Math.abs(delta) <= PROMPT_TOLERANCE_PX ||
+        atBottomClamp ||
+        Math.abs(desired - hit.chat.scrollTop) <= 1;
+
+      if (!aligned) {
+        if (firstAlignedAt === null) firstAlignedAt = now;
+        stableSince = null;
+        lastScrollHeight = hit.chat.scrollHeight;
+        scrollChatUpTo(hit.chat, desired);
+      } else {
+        if (firstAlignedAt === null) firstAlignedAt = now;
+        if (hit.chat.scrollHeight !== lastScrollHeight) {
+          lastScrollHeight = hit.chat.scrollHeight;
+          stableSince = now;
+        } else if (stableSince === null) {
+          stableSince = now;
+        } else if (now - stableSince >= PROMPT_SETTLE_STABLE_MS) {
+          cancel();
+          return;
+        }
+      }
+    } else if (resolvedTarget && !outlineClicked && resolvedTarget.seq !== null && chats.length > 0) {
+      const activeChat = pickActiveChatForRecovery(chats, beforeSnapshot, elapsed);
+      if (activeChat) {
+        const tick = findOutlineTick(activeChat, resolvedTarget.seq);
+        if (tick) {
+          outlineClicked = true;
+          tick.click();
+        }
+      }
+    } else if (
+      resolvedTarget &&
+      elapsed >= PROMPT_VIRTUAL_NUDGE_AFTER_MS &&
+      nudges < PROMPT_MAX_VIRTUAL_NUDGES &&
+      now - lastNudgeAt >= PROMPT_VIRTUAL_NUDGE_INTERVAL_MS
+    ) {
+      const activeChat = pickActiveChatForRecovery(chats, beforeSnapshot, elapsed);
+      if (
+        activeChat &&
+        activeChat.scrollTop > 0 &&
+        activeChat.querySelector(`${HISTORY_ROW_SELECTOR}, ${USER_MESSAGE_SELECTOR}`)
+      ) {
+        nudges += 1;
+        lastNudgeAt = now;
+        const stepPx = Math.max(200, Math.floor(activeChat.clientHeight * 0.8));
+        scrollChatUpTo(activeChat, Math.max(0, activeChat.scrollTop - stepPx));
+      }
+    }
+
+    scheduleNext();
+  }
+
+  promptScrollHolder().cancel = cancel;
+  window.addEventListener("wheel", onWheel, { capture: true, passive: true });
+  window.addEventListener("pointerdown", onPointerDown, { capture: true, passive: true });
+  window.addEventListener("touchstart", onTouchStart, { capture: true, passive: true });
+  window.addEventListener("keydown", onKeyDown, { capture: true, passive: true });
+
+  void targetPromise.then(
+    (value) => {
+      resolvedTarget = value;
+    },
+    () => {
+      resolvedTarget = null;
+    },
+  );
+
+  scheduleNext();
+  return cancel;
+}

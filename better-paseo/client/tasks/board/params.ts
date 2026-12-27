@@ -275,14 +275,28 @@ export interface BoardOpenTarget {
   agentId: string;
   /** Another host's server id when opening a remote task; absent for the board's own host. */
   serverId?: string;
+  /** Optional side effect run right after `navigation.openAgent` (e.g. scroll to last user prompt). */
+  onOpened?: () => void;
 }
 const ANY_OPEN_HOST = "";
 const openRequests = new Map<string, { token: string; target: BoardOpenTarget }>();
 let nextOpenRequest = 0;
 
-export function requestBoardOpen(hostId: string | null, agentId: string, serverId?: string): string {
+export function requestBoardOpen(
+  hostId: string | null,
+  agentId: string,
+  serverId?: string,
+  onOpened?: () => void,
+): string {
   const token = `${Date.now()}-${++nextOpenRequest}`;
-  openRequests.set(hostId ?? ANY_OPEN_HOST, { token, target: serverId ? { agentId, serverId } : { agentId } });
+  openRequests.set(hostId ?? ANY_OPEN_HOST, {
+    token,
+    target: {
+      agentId,
+      ...(serverId ? { serverId } : {}),
+      ...(onOpened ? { onOpened } : {}),
+    },
+  });
   return token;
 }
 

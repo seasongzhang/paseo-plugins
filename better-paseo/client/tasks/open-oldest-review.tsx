@@ -6,7 +6,15 @@ import React, { useEffect, useRef, useSyncExternalStore } from "react";
 import { Platform } from "react-native";
 import { subscribeEnhancerPreferences } from "../preferences";
 import { subscribeHostLanguage } from "../i18n/host-language";
-import { currentRouteAgent, showWebFallbackToast } from "../web";
+import {
+  cancelPendingPromptScroll,
+  captureChatDomSnapshot,
+  currentRouteAgent,
+  normalizePromptSnippet,
+  scheduleScrollToLastUserPrompt,
+  showWebFallbackToast,
+  type LastUserPromptTarget,
+} from "../web";
 import { useConfiguredHosts, type ConfiguredHost } from "./board/all-hosts";
 import { subscribeTasksEnabled, tasksEnabled } from "./board/enabled";
 import { encodeBoardParams, lastBoardParams, requestBoardOpen } from "./board/params";
@@ -240,8 +248,81 @@ export function recordShortcutOpened(card: TaskCard, ownHostId: string, now = Da
   });
 }
 
+export interface TimelinePromptEntry {
+  seq?: number;
+  seqStart?: number;
+  item?: {
+    type?: string;
+    clientMessageId?: string;
+    messageId?: string;
+    text?: string;
+  };
+}
+
+const MAX_PROMPT_BACKWARD_PAGES = 4;
+
+/** Find the most recent `user_message` in a chronologically ordered slice of timeline entries. */
+export function extractLastUserPromptFromEntries(
+  entries: readonly TimelinePromptEntry[],
+): LastUserPromptTarget | null {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    const item = entry?.item;
+    if (!item || item.type !== "user_message") continue;
+    const messageIds: string[] = [];
+    for (const candidate of [item.clientMessageId, item.messageId]) {
+      if (typeof candidate === "string" && candidate.length > 0 && !messageIds.includes(candidate)) {
+        messageIds.push(candidate);
+      }
+    }
+    const seq = typeof entry?.seq === "number"
+      ? entry.seq
+      : typeof entry?.seqStart === "number"
+        ? entry.seqStart
+        : null;
+    const textSnippet = normalizePromptSnippet(typeof item.text === "string" ? item.text : "").slice(0, 120);
+    return { messageIds, seq, textSnippet };
+  }
+  return null;
+}
+
+/** Read the last user prompt metadata from an agent's timeline without blocking navigation on errors. */
+export async function readLastUserPrompt(
+  api: PaseoApi,
+  agentId: string,
+): Promise<LastUserPromptTarget | null> {
+  try {
+    const timeline = api.agents?.ref?.(agentId)?.timeline;
+    if (!timeline || typeof timeline.refetch !== "function") return null;
+    let page = await timeline.refetch({
+      direction: "tail",
+      projection: "projected",
+      limit: 60,
+    });
+    if (page.error) return null;
+    const hit = extractLastUserPromptFromEntries(page.entries);
+    if (hit) return hit;
+
+    for (let i = 0; i < MAX_PROMPT_BACKWARD_PAGES && page.hasOlder && page.startCursor; i++) {
+      page = await timeline.refetch({
+        direction: "before",
+        cursor: page.startCursor,
+        projection: "projected",
+        limit: 150,
+      });
+      if (page.error || page.reset) break;
+      const earlier = extractLastUserPromptFromEntries(page.entries);
+      if (earlier) return earlier;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /** Tests only. */
 export function resetOldestReviewStateForTests(): void {
+  cancelPendingPromptScroll();
   const shared = sharedRuntime();
   shared.visited.clear();
   shared.toast = null;
@@ -255,8 +336,8 @@ export interface TriggerOldestReviewOptions {
   ownApi: PaseoApi;
   ownHost: { id: string; label: string };
   configuredHosts?: readonly ConfiguredHost[];
-  openDirect?: (agentId: string, serverId?: string) => void;
-  openViaBoard?: (agentId: string, serverId?: string) => void;
+  openDirect?: (agentId: string, serverId?: string, onOpened?: () => void) => void;
+  openViaBoard?: (agentId: string, serverId?: string, onOpened?: () => void) => void;
   notifyEmpty: (message: string) => void;
 }
 
@@ -278,8 +359,10 @@ export async function triggerOpenOldestReview(options: TriggerOldestReviewOption
     };
 
     const queries: Array<{ host: TaskHost; api: PaseoApi }> = [];
+    const apiByHostId = new Map<string, PaseoApi>();
     if (ownOnline) {
       queries.push({ host: ownTaskHost, api: options.ownApi });
+      apiByHostId.set(options.ownHost.id, options.ownApi);
     }
     const getClient = getPaseoClientFn();
     if (getClient) {
@@ -298,6 +381,7 @@ export async function triggerOpenOldestReview(options: TriggerOldestReviewOption
             },
             api,
           });
+          apiByHostId.set(remote.serverId, api);
         } catch {
           // Remote host disconnected before borrowing.
         }
@@ -329,10 +413,16 @@ export async function triggerOpenOldestReview(options: TriggerOldestReviewOption
 
     recordShortcutOpened(target, options.ownHost.id);
     const remoteServerId = target.host && !target.host.local ? target.host.id : undefined;
+    const targetApi = remoteServerId ? (apiByHostId.get(remoteServerId) ?? options.ownApi) : options.ownApi;
+    const beforeSnapshot = captureChatDomSnapshot();
+    const promptPromise = readLastUserPrompt(targetApi, target.id);
+    const onOpened = () => {
+      scheduleScrollToLastUserPrompt(promptPromise, beforeSnapshot);
+    };
     if (options.openDirect) {
-      options.openDirect(target.id, remoteServerId);
+      options.openDirect(target.id, remoteServerId, onOpened);
     } else if (options.openViaBoard) {
-      options.openViaBoard(target.id, remoteServerId);
+      options.openViaBoard(target.id, remoteServerId, onOpened);
     }
     return target;
   } finally {
@@ -386,8 +476,8 @@ export function contributeOldestReviewShortcut(client: PluginClientContext): () 
       ownApi: context.paseo,
       ownHost,
       configuredHosts: sharedRuntime().configuredHosts,
-      openViaBoard(agentId, serverId) {
-        const token = requestBoardOpen(ownHostInfo?.id ?? null, agentId, serverId);
+      openViaBoard(agentId, serverId, onOpened) {
+        const token = requestBoardOpen(ownHostInfo?.id ?? null, agentId, serverId, onOpened);
         context.openScreen({
           screenId: SCREEN_ID,
           params: { ...encodeBoardParams(lastBoardParams(ownHostInfo?.id)), openRequest: token },
@@ -531,7 +621,7 @@ function BoardOldestReviewBinding({
         ownApi: current.paseo,
         ownHost: current.host,
         configuredHosts: current.configuredHosts,
-        openDirect(agentId, serverId) {
+        openDirect(agentId, serverId, onOpened) {
           const nav = latest.current.navigation;
           if (!nav) {
             latest.current.toastMessage(STRINGS[resolveTasksLanguage()].unavailable);
@@ -539,10 +629,12 @@ function BoardOldestReviewBinding({
           }
           if (serverId) {
             nav.openAgent({ agentId, serverId });
+            onOpened?.();
             return;
           }
           nav.openAgent({ agentId });
           openedTask(latest.current.paseo, agentId);
+          onOpened?.();
         },
         notifyEmpty: (message) => latest.current.toastMessage(message),
       });
@@ -587,9 +679,9 @@ function SidebarOldestReviewBinding({
       ownApi: current.paseo,
       ownHost: current.host,
       configuredHosts: current.configuredHosts,
-      openViaBoard(agentId, serverId) {
+      openViaBoard(agentId, serverId, onOpened) {
         const cur = latest.current;
-        const token = requestBoardOpen(cur.host.id, agentId, serverId);
+        const token = requestBoardOpen(cur.host.id, agentId, serverId, onOpened);
         cur.openScreen({
           screenId: SCREEN_ID,
           params: { ...encodeBoardParams(lastBoardParams(cur.host.id)), openRequest: token },

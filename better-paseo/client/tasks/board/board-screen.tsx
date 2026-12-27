@@ -55,10 +55,12 @@ export function TasksBoardScreen(props: PluginScreenProps) {
     }
     if (target.serverId) {
       navigation.openAgent({ agentId: target.agentId, serverId: target.serverId });
+      target.onOpened?.();
       return;
     }
     navigation.openAgent({ agentId: target.agentId });
     openedTask(paseo, target.agentId);
+    target.onOpened?.();
   }, [props.host.id, token, navigation, toast, language, paseo]);
   if (pendingOpen && navigation) return <BoardBlank {...props} />;
   const store = useTasksEnabledStore();
