@@ -11,7 +11,7 @@ import type {
   ProviderRegistration,
   ProviderToolCallDetail,
 } from "@getpaseo/plugin/server/provider";
-import { toWireSteerBlocks } from "./wire-steer";
+import { toWireSteerBlocks, type WireSteerResult } from "./wire-steer";
 import {
   createTransport,
   type Context,
@@ -44,14 +44,17 @@ import {
   type ActivityObserverEvent,
 } from "./subagents";
 
+// Newer host registration fields, kept local so the 0.17.3 SDK remains supported.
+type CompatibleRegistration = ProviderRegistration & {
+  catalogRefresh?: "background" | "on_demand";
+};
+
 // Capture diagnostics per request object so reused IDs cannot inherit old failures.
 interface RequestState {
   type: ProviderInput["type"];
   cancelling?: boolean;
   failure?: string;
   sessionId?: string;
-  /** A `session.open` that has not settled; "proxied" when it may get the Paseo MCP proxy. */
-  open?: "plain" | "proxied";
   /** The session's Paseo MCP proxy, until the transport that owns its lifetime exists. */
   proxy?: McpProxy;
   proxyOwned?: boolean;
@@ -60,12 +63,19 @@ interface RequestState {
   replayCalls?: Map<string, AcpToolCallSnapshot>;
   wrap?: readonly [string, ...string[]];
 }
+// Defer initial local subagent projection briefly past `session.ready` so Paseo's
+// `registerSession` finishes awaiting DB/state setup and calls `subscribeToSession`
+// before child `session.opened` descriptors are emitted.
+const DEFAULT_SUBAGENT_READY_DELAY_MS = 500;
+
 interface SessionActivityState {
   parentOpened: boolean;
+  readyEmitted: boolean;
   closed: boolean;
   observer?: ActivityObserver;
   buffered: ActivityObserverEvent[];
   linkedCalls: Map<string, ProviderToolCallDetail>;
+  readyTimer?: ReturnType<typeof setTimeout>;
 }
 /** How a session's proxy start ended: the proxy, or why the session opens without one. */
 interface ProxyStart {
@@ -99,12 +109,14 @@ export function provider(
     stallMsFromSeconds?: (seconds: number) => number;
     closeTimeoutMs?: number;
     statusTimeoutMs?: number;
+    subagentReadyDelayMs?: number;
     // Explicit dependency injection for mock executables, never a daemon setting.
     checkVersion?: typeof checkCliVersion;
     runAcpProvider?: typeof runAcpProvider;
+    createTransport?: typeof createTransport;
     prepareHelper?: () => Promise<unknown>;
   } = {},
-): ProviderRegistration {
+): CompatibleRegistration {
   const id = testOptions.id ?? DEFAULT_PROVIDER_ID;
   const label = testOptions.label ?? "Better Paseo Antigravity";
   const prepareHelper =
@@ -119,6 +131,7 @@ export function provider(
       ? {}
       : { requiresConfiguration: testOptions.requiresConfiguration }),
     command: ["agy", "acp", "--disable-telemetry"],
+    catalogRefresh: "on_demand",
     getCatalogCacheKey: id === DEFAULT_PROVIDER_ID ? getCatalogCacheKey : createCatalogCacheKey(id),
     docsUrl: "https://paseo.sh/docs/supported-providers/antigravity",
     installation: {
@@ -250,17 +263,48 @@ export function provider(
       // Stores read their defaults until loaded, so a slow or stuck first read only delays
       // startup briefly; it must not hold up the provider.
       await Promise.all([waitStoreReady(mcpProxyStore), waitStoreReady(localActivityStore)]);
+      const readyDelayMs = Math.max(0, testOptions.subagentReadyDelayMs ?? DEFAULT_SUBAGENT_READY_DELAY_MS);
       const activities = new Map<string, SessionActivityState>();
       const pendingReady = new Set<string>();
       const stopSessionActivity = (sessionId: string) => {
         const activity = activities.get(sessionId);
         if (!activity) return;
+        if (activity.readyTimer !== undefined) {
+          clearTimeout(activity.readyTimer);
+          activity.readyTimer = undefined;
+        }
         // onClose synchronously cancels reads and forwards child terminal events.
         void activity.observer?.onClose();
         sessionRegistry?.unregister(sessionId, id);
         activities.delete(sessionId);
         activity.closed = true;
         activity.buffered.length = 0;
+      };
+      const markActivityReady = (sessionId: string, activity: SessionActivityState) => {
+        if (closed || activities.get(sessionId) !== activity || activity.closed) return;
+        if (activity.readyTimer !== undefined) {
+          clearTimeout(activity.readyTimer);
+          activity.readyTimer = undefined;
+        }
+        if (activity.readyEmitted) return;
+        activity.readyEmitted = true;
+        const buffered = activity.buffered.splice(0);
+        for (const childEvent of buffered) emit(childEvent as ProviderEvent);
+        void activity.observer?.onReady();
+      };
+      const scheduleActivityReady = (sessionId: string, activity: SessionActivityState) => {
+        if (closed || activities.get(sessionId) !== activity || activity.closed) return;
+        if (activity.readyEmitted || activity.readyTimer !== undefined) return;
+        if (readyDelayMs === 0) {
+          markActivityReady(sessionId, activity);
+          return;
+        }
+        const timer = setTimeout(() => {
+          if (activity.readyTimer === timer) activity.readyTimer = undefined;
+          markActivityReady(sessionId, activity);
+        }, readyDelayMs);
+        timer.unref?.();
+        activity.readyTimer = timer;
       };
       // While a session's open waits for its proxy to listen, later requests for that
       // session wait too, so they reach the SDK in the order they were sent.
@@ -294,6 +338,48 @@ export function provider(
       let connectionClosing: Promise<void> | undefined;
       const emit = (e: ProviderEvent) => {
         if (!closed) for (const l of listeners) l(e);
+      };
+      // Wire steers bypass the SDK request lane. Own their receipts until either
+      // the wire settles or this particular transport loses the session.
+      type Receipt = { done: Promise<void>; settle(result?: WireSteerResult): void };
+      const steers = new Map<OwnedTransport, Map<string, Receipt>>();
+      const failSteers = (transport: OwnedTransport | undefined) => {
+        if (!transport) return;
+        for (const receipt of steers.get(transport)?.values() ?? []) receipt.settle();
+      };
+      const sendSteer = (
+        transport: OwnedTransport, sessionId: string, turnId: string, clientMessageId: string,
+        userText: string, send: () => Promise<WireSteerResult>,
+      ) => {
+        const pending = steers.get(transport) ?? new Map<string, Receipt>();
+        steers.set(transport, pending);
+        let resolve!: () => void;
+        const done = new Promise<void>(r => { resolve = r; });
+        const settle = (result?: WireSteerResult) => {
+          if (pending.get(clientMessageId) !== receipt) return;
+          pending.delete(clientMessageId);
+          if (!pending.size) steers.delete(transport);
+          resolve();
+          if (closed) return;
+          if (result?.ok && transports.get(sessionId) !== transport) result = undefined;
+          if (result?.ok) {
+            emit({ type: "timeline.item", sessionId,
+              item: { type: "user_message", id: clientMessageId, text: userText, clientMessageId } });
+            emit({ type: "session.prompt_result", sessionId, clientMessageId, result: { type: "steer", turnId } });
+          } else {
+            emit({ type: "session.prompt_result", sessionId, clientMessageId, result: {
+              type: "failed", error: { message: result?.error ?? "Wire steer failed: the connection was lost or replaced." },
+            } });
+          }
+        };
+        const receipt = { done, settle };
+        pending.set(clientMessageId, receipt);
+        try {
+          void send().then(settle, () => settle());
+        } catch {
+          settle();
+        }
+        return done;
       };
       const store = testOptions.settingsStore ??
         (testOptions.settings ? createRecoverySettingsStore(testOptions.settings) : undefined);
@@ -337,13 +423,19 @@ export function provider(
       const offLocalActivity = localActivityStore?.onChange((values) => {
         if (!values.enabled) {
           for (const request of requests.values()) {
-            if (!request.open) continue;
+            if (request.type !== "session.open") continue;
             request.history = "skip";
             delete request.replayCalls;
           }
         }
         for (const activity of activities.values()) {
           activity.observer?.setEnabled(values.enabled);
+          if (!values.enabled) {
+            activity.linkedCalls.clear();
+            // setEnabled(false) synchronously closes children. Drop even those
+            // terminal events if the host never saw the buffered opens.
+            if (!activity.readyEmitted) activity.buffered.length = 0;
+          }
         }
       });
       const cleanupSettings = () => {
@@ -448,11 +540,11 @@ export function provider(
             }
           }
           if (closed) throw new Error("Provider is closed.");
-          const transport = createTransport(
+          const transport = (testOptions.createTransport ?? createTransport)(
             launch,
             context,
             (message) => {
-              if (context.sessionId) {
+              if (context.sessionId && transports.get(context.sessionId) === transport) {
                 emit({
                   type: "session.notice",
                   sessionId: context.sessionId,
@@ -466,6 +558,7 @@ export function provider(
             },
             testOptions.limits,
             (message) => {
+              if (context.sessionId && transports.get(context.sessionId) !== transport) return;
               if (context.request) context.request.failure ??= message;
               if (context.sessionId && !failures.has(context.sessionId))
                 failures.set(context.sessionId, message);
@@ -494,8 +587,10 @@ export function provider(
             },
           );
           if (context.sessionId) {
+            const previous = transports.get(context.sessionId);
             context.transport = transport;
             transports.set(context.sessionId, transport);
+            failSteers(previous);
           }
           owned.add(transport);
           // The proxy lives exactly as long as the agy process that was told its address:
@@ -507,6 +602,7 @@ export function provider(
           }
           void transport.finished.then(() => {
             owned.delete(transport);
+            failSteers(transport);
             for (const [id, stop] of stops)
               if (stop.transport === transport) settleStop(id, "disposed");
             // SDK terminal events may arrive after process cleanup. Keep its Watch
@@ -545,6 +641,16 @@ export function provider(
         // may already have released this ID and the host may have reused it.
         if (requests.get(input.requestId) === original) requests.delete(input.requestId);
       };
+      const clearSession = (sessionId: string, releaseTransport: boolean) => {
+        stopSessionActivity(sessionId);
+        pendingReady.delete(sessionId);
+        sessionCapabilities.delete(sessionId);
+        replacements.delete(sessionId);
+        if (releaseTransport) {
+          transports.delete(sessionId);
+          failures.delete(sessionId);
+        }
+      };
       const off = core.onEvent((e) => {
         const wireStopReason = "sessionId" in e
           ? transports.get(e.sessionId)?.watch.turn?.stopReason : undefined;
@@ -560,11 +666,17 @@ export function provider(
           // ACP publishes probe results (including failures) from the async
           // dispatch that admitted them. A late reply must not settle a new
           // probe or Stop that has since taken the same host ID.
-          const origin = scope.getStore()?.request;
+          const { request: origin, transport } = scope.getStore() ?? {};
           if ((origin?.type === "catalog" || origin?.type === "sessions") && origin !== settled) return;
           if ((e.type === "catalog" || e.type === "sessions") && settled?.type !== e.type) return;
           // An open that settled before any agy process started leaves nothing to own its proxy.
           if (settled?.proxy && !settled.proxyOwned) void releaseProxy(settled.proxy);
+          // Failed opens and closes need not emit session.closed. A failed close
+          // with a live transport must remain routable for the SDK to retry.
+          if (e.type === "request.failed" && settled?.sessionId && origin === settled &&
+              transports.get(settled.sessionId) === transport &&
+              (settled.type === "session.open" || (settled.type === "session.close" && transport && !owned.has(transport))))
+            clearSession(settled.sessionId, true);
           requests.delete(e.requestId);
           if (settled?.type === "session.interrupt")
             settleStop(e.requestId, "acknowledged", e.type !== "request.failed");
@@ -573,10 +685,12 @@ export function provider(
         if (e.type === "session.prompt_result")
           forgetReplacement(e.sessionId, e.clientMessageId);
         if (e.type === "session.closed" || e.type === "session.runtime_failed") {
-          stopSessionActivity(e.sessionId);
-          pendingReady.delete(e.sessionId);
-          sessionCapabilities.delete(e.sessionId);
-          replacements.delete(e.sessionId);
+          const origin = scope.getStore();
+          const current = transports.get(e.sessionId);
+          if (!origin?.transport || origin.sessionId === e.sessionId)
+            failSteers(origin?.transport ?? current);
+          if (origin?.transport && current && origin.transport !== current) return;
+          clearSession(e.sessionId, e.type === "session.closed");
         }
         // Paseo validates the import directory before sending session.open.
         if (e.type === "sessions")
@@ -604,10 +718,6 @@ export function provider(
         if (e.type === "session.opened" && !e.parentSessionId) {
           sessionCapabilities.set(e.sessionId, e.capabilities);
         }
-        if (e.type === "session.closed") {
-          transports.delete(e.sessionId);
-          failures.delete(e.sessionId);
-        }
         if (
           e.type === "session.opened" &&
           !e.parentSessionId &&
@@ -634,6 +744,7 @@ export function provider(
           stopSessionActivity(e.sessionId);
           const activity: SessionActivityState = {
             parentOpened: false,
+            readyEmitted: false,
             closed: false,
             buffered: [],
             linkedCalls: new Map(),
@@ -660,7 +771,7 @@ export function provider(
                       obsEvent.item.type === "tool_call" && obsEvent.item.detail.type === "sub_agent") {
                     activity.linkedCalls.set(obsEvent.item.callId, obsEvent.item.detail);
                   }
-                  if (!activity.parentOpened) {
+                  if (!activity.readyEmitted) {
                     activity.buffered.push(obsEvent);
                     return;
                   }
@@ -735,16 +846,14 @@ export function provider(
           !openedActivity.activity.closed
         ) {
           openedActivity.activity.parentOpened = true;
-          const buffered = openedActivity.activity.buffered.splice(0);
-          for (const childEvent of buffered) emit(childEvent as ProviderEvent);
           if (pendingReady.delete(openedActivity.sessionId)) {
-            void openedActivity.activity.observer?.onReady();
+            scheduleActivityReady(openedActivity.sessionId, openedActivity.activity);
           }
         }
         if (e.type === "session.ready") {
           const activity = activities.get(e.sessionId);
           if (activity?.parentOpened && !activity.closed) {
-            void activity.observer?.onReady();
+            scheduleActivityReady(e.sessionId, activity);
           } else {
             pendingReady.add(e.sessionId);
           }
@@ -764,15 +873,12 @@ export function provider(
           if (input.type === "request.cancel") return cancel(input);
           const requestId = "requestId" in input && typeof input.requestId === "string"
             ? input.requestId : undefined;
+          // Both SDKs register late on open; 0.17.3 also unregisters before close finishes.
+          // Hold the ID through SDK settlement, even if the transport has already exited.
+          if (input.type === "session.open" && [...requests.values()].some(r =>
+              r.sessionId === input.sessionId && (r.type === "session.open" || r.type === "session.close")))
+            return Promise.reject(new Error(`Session already exists: ${input.sessionId}`));
           const target = mcpProxyTarget(input);
-          if (input.type === "session.open") {
-            // The SDK registers a session only when its open has finished, and until then it
-            // admits a second open of the same ID. A proxied session must have one runtime,
-            // so its ID is taken from the moment its open is received.
-            const opens = [...requests.values()].filter(r => r.open && r.sessionId === input.sessionId);
-            if (opens.some(r => r.open === "proxied") || (target && opens.length))
-              return Promise.reject(new Error(`Session already exists: ${input.sessionId}`));
-          }
           const gatedSession = "sessionId" in input ? input.sessionId : undefined;
           const gate = gatedSession === undefined ? undefined : opening.get(gatedSession);
           if (gate) {
@@ -791,6 +897,12 @@ export function provider(
           if (input.type === "catalog" && input.cwd !== undefined && !isAbsolute(input.cwd))
             return Promise.reject(new Error(invalidCatalogCwd));
           if (!automatic) recovery.userInput(input);
+          if (input.type === "session.prompt") {
+            const readyActivity = activities.get(input.sessionId);
+            if (readyActivity?.readyTimer !== undefined) {
+              markActivityReady(input.sessionId, readyActivity);
+            }
+          }
           if (
             !automatic &&
             input.type === "session.prompt" &&
@@ -798,6 +910,8 @@ export function provider(
             input.prompt.outputSchema === undefined
           ) {
             const transport = transports.get(input.sessionId);
+            const existing = transport && steers.get(transport)?.get(input.prompt.clientMessageId);
+            if (existing) return existing.done;
             const turn = transport?.watch.turn;
             const nativeSessionId = turn?.nativeSessionId;
             const negotiated = sessionCapabilities.get(input.sessionId);
@@ -819,37 +933,8 @@ export function provider(
                   )
                   .map((block) => block.text)
                   .join("\n");
-                return transport.steerPrompt(nativeSessionId, acpBlocks).then((res) => {
-                  if (closed || transports.get(input.sessionId) !== transport) return;
-                  if (res.ok) {
-                    emit({
-                      type: "timeline.item",
-                      sessionId: input.sessionId,
-                      item: {
-                        type: "user_message",
-                        id: clientMessageId,
-                        text: userText,
-                        clientMessageId,
-                      },
-                    });
-                    emit({
-                      type: "session.prompt_result",
-                      sessionId: input.sessionId,
-                      clientMessageId,
-                      result: { type: "steer", turnId },
-                    });
-                  } else {
-                    emit({
-                      type: "session.prompt_result",
-                      sessionId: input.sessionId,
-                      clientMessageId,
-                      result: {
-                        type: "failed",
-                        error: { message: res.error },
-                      },
-                    });
-                  }
-                });
+                return sendSteer(transport, input.sessionId, turnId, clientMessageId, userText,
+                  () => transport.steerPrompt(nativeSessionId, acpBlocks));
               }
             }
           }
@@ -858,7 +943,6 @@ export function provider(
             sessionId: "sessionId" in input ? input.sessionId : undefined,
             ...(input.type === "session.open"
               ? {
-                  open: target ? "proxied" as const : "plain" as const,
                   history: localActivityStore?.get().enabled ? input.history : "skip" as const,
                   env: input.config.env,
                   replayCalls: subsessionEnabled && input.history === "replay" && localActivityStore?.get().enabled
@@ -953,7 +1037,9 @@ export function provider(
                 throw error;
               });
             }
-            return scope.run({ ...context, request: reservation }, () => core.send(input)).catch(error => {
+            return scope.run({ ...context, request: reservation,
+              ...(input.type === "session.close" ? { sessionId: input.sessionId, transport: transports.get(input.sessionId) } : {}),
+            }, () => core.send(input)).catch(error => {
               if (replacement) forgetReplacement(replacement.sessionId, replacement.id);
               rollbackStop();
               throw error;
@@ -968,6 +1054,7 @@ export function provider(
           return (connectionClosing ??= (async () => {
             for (const sessionId of [...activities.keys()]) stopSessionActivity(sessionId);
             closed = true;
+            for (const transport of steers.keys()) failSteers(transport);
             pendingReady.clear();
             cleanupSettings();
             recovery.close();

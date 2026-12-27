@@ -6,12 +6,12 @@ import {
   buildToolCallItem,
   type CreatedSubagentRecord,
   decodeTranscriptArgs,
+  ERROR_NOTICE_RE,
   extractSystemMessageBody,
   extractUserInputText,
   fileUriToLocalPath,
   genericToolStatus,
   IDLE_NOTICE_RE,
-  isIdleFollowUpStep,
   isNonBlankString,
   isSafeSessionId,
   JsonlFileReader,
@@ -93,6 +93,7 @@ export interface ActivityObserverContext {
 export interface ActivityObserverOptions {
   enabled: () => boolean;
   pollIntervalMs?: number;
+  idlePollMaxMs?: number;
 }
 
 export interface ActivityObserver {
@@ -132,6 +133,7 @@ interface AcpInvokeInvocation {
 interface TranscriptOwnerState {
   id: string;
   reader: JsonlFileReader;
+  pendingLines: { lines: string[]; index: number } | null;
   pendingToolCalls: PendingTranscriptToolCall[];
   fallbackStepIndex: number;
   depth: number;
@@ -156,6 +158,7 @@ type ChildLifecycle =
 interface ChildState extends TranscriptOwnerState {
   kind: "subagent" | "swarm";
   swarmName?: string;
+  swarmPhase?: string;
   parentId: string;
   toolCallId: string | null;
   role?: string;
@@ -224,11 +227,21 @@ function isOpenChild(child: ChildState): boolean {
   return child.lifecycle.phase === "idle" || child.lifecycle.phase === "running";
 }
 
+function isStaleNotice(child: ChildState, noticeTimestamp: number | null): boolean {
+  return (
+    child.lifecycle.phase === "running" &&
+    noticeTimestamp !== null &&
+    child.lifecycle.wakeTimestamp !== null &&
+    noticeTimestamp < child.lifecycle.wakeTimestamp
+  );
+}
+
 function isTurnSettled(child: ChildState): boolean {
   return (
     child.lifecycle.phase === "running" &&
     child.lifecycle.sawPlannerResponse &&
     !child.lifecycle.lastPlannerHadToolCalls &&
+    child.lifecycle.lastPlannerStatus !== "ERROR" &&
     child.pendingToolCalls.length === 0
   );
 }
@@ -254,7 +267,11 @@ class ActivityGeneration {
   private suppressTranscriptWakes = false;
   private closed = false;
   private lastSwarmToolAt: number | null = null;
-  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly idlePollMaxMs: number;
+  private pollDelay: number;
+  private pollChanged = true;
+  private swarmMtime = 0;
   private lane: Promise<void> = Promise.resolve();
   private pollQueued = false;
 
@@ -264,11 +281,14 @@ class ActivityGeneration {
     private readonly options: ActivityObserverOptions,
   ) {
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+    this.pollDelay = this.pollIntervalMs;
+    this.idlePollMaxMs = Math.max(this.pollIntervalMs, options.idlePollMaxMs ?? Math.min(3_000, this.pollIntervalMs * 12));
     this.inReplay = context.history === "replay";
     this.baselineSeeded = context.history !== "skip";
     this.rootOwner = {
       id: context.sessionId,
       reader: new JsonlFileReader(appDataDir, context.nativeSessionId),
+      pendingLines: null,
       pendingToolCalls: [],
       fallbackStepIndex: 0,
       depth: 0,
@@ -300,6 +320,8 @@ class ActivityGeneration {
 
   onToolCall(toolCall: AcpToolCallSnapshot): void {
     if (!this.isActive()) return;
+    this.pollChanged = true;
+    if (this.pollDelay > this.pollIntervalMs) this.syncPollingTimer();
     if (isBoardTool(toolCall.name)) {
       this.lastSwarmToolAt = Date.now();
       this.requestPollAfterActivity();
@@ -529,6 +551,7 @@ class ActivityGeneration {
 
   private requestPollAfterActivity(): void {
     if (this.inReplay || !this.isEnabled()) return;
+    this.pollChanged = true;
     this.schedulePoll();
     this.syncPollingTimer();
   }
@@ -579,25 +602,21 @@ class ActivityGeneration {
     const hasRecentSwarmTool =
       this.lastSwarmToolAt !== null && now - this.lastSwarmToolAt < SWARM_ACTIVITY_GRACE_MS;
 
-    if (!this.baselineSeeded || hasRunningChild || hasPendingInvoke || hasLiveSwarmWorker || hasRecentSwarmTool) {
-      if (!this.pollTimer) {
-        this.pollTimer = setInterval(() => {
-          if (!this.isEnabled()) {
-            this.stopPollingTimer();
-            return;
-          }
-          this.schedulePoll();
-        }, this.pollIntervalMs);
-        this.pollTimer.unref?.();
-      }
-    } else {
-      this.stopPollingTimer();
-    }
+    const busy = !this.baselineSeeded || hasRunningChild || hasPendingInvoke || hasRecentSwarmTool;
+    this.stopPollingTimer();
+    if (!busy && !hasLiveSwarmWorker) return;
+    this.pollDelay = busy || this.pollChanged
+      ? this.pollIntervalMs : Math.min(this.idlePollMaxMs, this.pollDelay * 2);
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = null;
+      this.schedulePoll();
+    }, this.pollDelay);
+    this.pollTimer.unref?.();
   }
 
   private stopPollingTimer(): void {
     if (this.pollTimer) {
-      clearInterval(this.pollTimer);
+      clearTimeout(this.pollTimer);
       this.pollTimer = null;
     }
   }
@@ -642,6 +661,8 @@ class ActivityGeneration {
       this.appDataDir, this.context.nativeSessionId, { signal: this.controller.signal },
     );
     if (!this.isActive() || !state.complete) return false;
+    if (state.mtimeMs !== this.swarmMtime) this.pollChanged = true;
+    this.swarmMtime = state.mtimeMs;
     if (state.status === "missing") return true;
 
     const live = new Set(state.members.filter((m) => m.phase !== "killed").map((m) => m.conversationId));
@@ -650,6 +671,7 @@ class ActivityGeneration {
       if (isOpenChild(child)) await this.drainChildTranscript(child);
       if (!this.isActive()) return false;
       this.closeChildTree(child.id);
+      this.pollChanged = true;
       this.swarmKilledIds.add(child.id);
       this.lastSwarmToolAt = null;
     }
@@ -676,6 +698,7 @@ class ActivityGeneration {
           prompt: member.task,
           cwd: member.workspace ?? this.context.cwd,
           reader: new JsonlFileReader(this.appDataDir, workerId),
+          pendingLines: null,
           pendingToolCalls: [],
           fallbackStepIndex: 0,
           depth: 1,
@@ -696,6 +719,8 @@ class ActivityGeneration {
         if (member.workspace !== undefined) child.cwd = member.workspace;
       }
 
+      if (member.phase !== child.swarmPhase) this.pollChanged = true;
+      child.swarmPhase = member.phase;
       if (!options.emit) continue;
 
       if (child.lifecycle.phase === "hidden") {
@@ -732,7 +757,7 @@ class ActivityGeneration {
         return;
       }
     }
-    await this.syncSwarmMembers({ emit: true });
+    if (!await this.syncSwarmMembers({ emit: true })) this.pollChanged = true;
     let progressed = true;
     while (progressed && this.isActive()) {
       progressed = await this.pollOwnersOnce();
@@ -743,6 +768,16 @@ class ActivityGeneration {
       if (finalizeReplay) this.finishReplayTurns();
     }
     this.syncPollingTimer();
+    this.pollChanged = false;
+  }
+
+  private async nextBatch(owner: TranscriptOwnerState) {
+    const pending = owner.pendingLines;
+    if (pending) {
+      owner.pendingLines = null;
+      return pending;
+    }
+    return { lines: await owner.reader.readNewLines(this.controller.signal), index: 0 };
   }
 
   private async pollOwnersOnce(): Promise<boolean> {
@@ -754,20 +789,17 @@ class ActivityGeneration {
     for (const owner of owners) {
       if (!this.isActive()) return progressed;
       if (!this.isOpenOwner(owner.id)) continue;
-      const lines = await owner.reader.readNewLines(this.controller.signal);
+      const { lines, index } = await this.nextBatch(owner);
       if (lines.length === 0) continue;
       progressed = true;
-      await this.processLines(owner, lines);
+      this.pollChanged = true;
+      for (let i = index; i < lines.length; i++) {
+        if (!this.isActive() || !this.isOpenOwner(owner.id)) break;
+        const step = parseRawStep(lines[i]!);
+        if (step) await this.processStep(owner, step, { emit: true });
+      }
     }
     return progressed;
-  }
-
-  private async processLines(owner: TranscriptOwnerState, lines: string[]): Promise<void> {
-    for (const line of lines) {
-      if (!this.isActive() || !this.isOpenOwner(owner.id)) return;
-      const step = parseRawStep(line);
-      if (step) await this.processStep(owner, step, { emit: true });
-    }
   }
 
   private isOpenOwner(ownerId: string): boolean {
@@ -867,43 +899,53 @@ class ActivityGeneration {
     const content = ctx.step.content;
     if (typeof content !== "string") return;
     const sender = SENDER_RE.exec(content)?.[1];
-    const idleMatch =
-      sender === "system" ? IDLE_NOTICE_RE.exec(extractSystemMessageBody(content)) : null;
-    if (idleMatch) {
-      await this.settleIdleChild(
-        idleMatch[1]!,
-        ctx.emit,
-        messageTimestamp(content) ?? parseIsoTimestamp(ctx.step.created_at),
-      );
+    if (!sender) return;
+    if (sender === "system") {
+      const body = extractSystemMessageBody(content);
+      const noticeTimestamp = messageTimestamp(content) ?? parseIsoTimestamp(ctx.step.created_at);
+      const idleMatch = IDLE_NOTICE_RE.exec(body);
+      if (idleMatch) {
+        await this.settleIdleChild(idleMatch[1]!, ctx.emit, noticeTimestamp);
+        return;
+      }
+      const errorMatch = ERROR_NOTICE_RE.exec(body);
+      if (errorMatch) {
+        await this.settleIdleChild(errorMatch[1]!, ctx.emit, noticeTimestamp, {
+          reason: trimmedString(errorMatch[2]),
+        });
+      }
       return;
     }
-    if (!sender || sender === "system") return;
     if (await this.handleSentChildMessage(ctx, sender, content)) return;
     this.handleParentMessage(ctx, sender, content);
+  }
+
+  private settleRunningChild(child: ChildState, failure?: { reason?: string }): void {
+    if (child.lifecycle.phase !== "running") return;
+    if (failure && child.pendingToolCalls.length > 0) {
+      this.cancelPendingToolCalls(child);
+      child.pendingToolCalls.length = 0;
+    }
+    const state = failure ? "failed" : plannerTerminalState(child.lifecycle.lastPlannerStatus);
+    const errorMessage = failure
+      ? (failure.reason ?? child.lifecycle.lastError)
+      : child.lifecycle.lastError;
+    this.finishChildTurn(child, state, errorMessage);
   }
 
   private async settleIdleChild(
     childId: string,
     emit: boolean,
     idleTimestamp: number | null,
+    failure?: { reason?: string },
   ): Promise<void> {
     const target = this.children.get(childId);
     if (!target || target.kind !== "subagent" || !emit || !isOpenChild(target)) return;
-    const crossed = await this.drainChildLines(target, idleTimestamp);
-    if (crossed || target.lifecycle.phase !== "running") return;
-    if (
-      idleTimestamp !== null &&
-      target.lifecycle.wakeTimestamp !== null &&
-      idleTimestamp < target.lifecycle.wakeTimestamp
-    ) {
-      return;
-    }
-    if (target.pendingToolCalls.length > 0) return;
-    this.finishChildTurn(
-      target,
-      plannerTerminalState(target.lifecycle.lastPlannerStatus),
-      target.lifecycle.lastError,
-    );
+    if (isStaleNotice(target, idleTimestamp)) return;
+    const crossed = await this.drainChildLines(target, { idleTimestamp, failure });
+    if (crossed || target.lifecycle.phase !== "running" || isStaleNotice(target, idleTimestamp)) return;
+    if (!failure && target.pendingToolCalls.length > 0) return;
+    this.settleRunningChild(target, failure);
   }
 
   private async handleSentChildMessage(
@@ -925,14 +967,30 @@ class ActivityGeneration {
     if (sentChild.lifecycle.phase === "running") {
       sentChild.lifecycle.parentReceivedMessage = true;
     }
-    await this.drainChildTranscript(sentChild);
+    const msgTimestamp = messageTimestamp(content) ?? parseIsoTimestamp(step.created_at);
+    await this.drainChildLines(sentChild, { progressTimestamp: msgTimestamp });
     if (isTurnSettled(sentChild)) this.finishChildTurn(sentChild, "completed");
-    const waking = this.children.get(owner.id);
-    if (waking && waking.kind === "subagent" && waking.lifecycle.phase === "idle") {
-      const wakeTimestamp = messageTimestamp(content) ?? parseIsoTimestamp(step.created_at);
-      this.startChildTurn(waking, wakeTimestamp);
-    }
+    if (ctx.childOwner) this.wakeOrAdvanceTurn(ctx.childOwner, msgTimestamp);
     return true;
+  }
+
+  private wakeOrAdvanceTurn(child: ChildState, timestamp: number | null): void {
+    if (child.kind !== "subagent") return;
+    if (child.lifecycle.phase === "idle") {
+      this.startChildTurn(child, timestamp);
+    } else if (child.lifecycle.phase === "running" && timestamp !== null) {
+      const existing = child.lifecycle.wakeTimestamp;
+      child.lifecycle.wakeTimestamp = existing === null ? timestamp : Math.max(existing, timestamp);
+    }
+  }
+
+  private isChildWakeStep(child: ChildState, step: RawTranscriptStep): boolean {
+    if (step.type !== "SYSTEM_MESSAGE" || typeof step.content !== "string") return false;
+    const sender = SENDER_RE.exec(step.content)?.[1];
+    if (!sender || sender === "system") return false;
+    if (this.isAncestorSender(child, sender)) return true;
+    const nested = this.children.get(sender);
+    return nested?.kind === "subagent" && nested.parentId === child.id && isOpenChild(nested);
   }
 
   private isAncestorSender(child: ChildState, senderId: string): boolean {
@@ -949,14 +1007,7 @@ class ActivityGeneration {
   private handleParentMessage(ctx: StepContext, sender: string, content: string): void {
     const { childOwner, step, stepIndex, timestamp, emit } = ctx;
     if (!childOwner || !emit || !this.isAncestorSender(childOwner, sender)) return;
-    const wakeTimestamp = messageTimestamp(content) ?? parseIsoTimestamp(step.created_at);
-    if (childOwner.kind === "subagent") {
-      if (childOwner.lifecycle.phase === "idle") {
-        this.startChildTurn(childOwner, wakeTimestamp);
-      } else if (childOwner.lifecycle.phase === "running" && wakeTimestamp !== null) {
-        childOwner.lifecycle.wakeTimestamp = wakeTimestamp;
-      }
-    }
+    this.wakeOrAdvanceTurn(childOwner, messageTimestamp(content) ?? parseIsoTimestamp(step.created_at));
     const body = extractSystemMessageBody(content);
     if (!body) return;
     this.emitChildItem(
@@ -980,9 +1031,10 @@ class ActivityGeneration {
   }
 
   private processPlannerResponse(ctx: StepContext): void {
-    const { childOwner, step, stepIndex, timestamp, emit } = ctx;
+    const { childOwner, step, stepIndex, stepStatus, timestamp, emit } = ctx;
     this.flushTrailingToolCalls(ctx);
-    const toolCalls = parseRawToolCalls(step);
+    const aborted = stepStatus === "ERROR" || stepStatus === "CANCELED";
+    const toolCalls = aborted ? [] : parseRawToolCalls(step);
     this.recordPlannerState(ctx, toolCalls.length > 0);
     for (const [idx, rawCall] of toolCalls.entries()) {
       this.registerPlannerToolCall(ctx, rawCall, idx);
@@ -998,7 +1050,7 @@ class ActivityGeneration {
         timestamp,
       );
     }
-    this.finishFailedPlannerTurn(ctx, toolCalls.length);
+    this.finishCanceledPlannerTurn(ctx);
   }
 
   private flushTrailingToolCalls({ owner, childOwner, timestamp, emit }: StepContext): void {
@@ -1027,7 +1079,11 @@ class ActivityGeneration {
       childOwner.lifecycle.sawPlannerResponse = true;
       childOwner.lifecycle.lastPlannerHadToolCalls = hadToolCalls;
       childOwner.lifecycle.lastPlannerStatus = stepStatus;
-      if (isNonBlankString(step.error)) childOwner.lifecycle.lastError = step.error.trim();
+      if (isNonBlankString(step.error)) {
+        childOwner.lifecycle.lastError = step.error.trim();
+      } else if (stepStatus !== "ERROR") {
+        childOwner.lifecycle.lastError = undefined;
+      }
     }
     if (emit && isNonBlankString(step.thinking)) {
       this.emitChildItem(
@@ -1075,22 +1131,18 @@ class ActivityGeneration {
     });
   }
 
-  private finishFailedPlannerTurn(ctx: StepContext, toolCallCount: number): void {
+  private finishCanceledPlannerTurn(ctx: StepContext): void {
     const { childOwner, stepStatus, emit } = ctx;
     if (
       !childOwner ||
       childOwner.kind !== "subagent" ||
       !emit ||
       childOwner.lifecycle.phase !== "running" ||
-      toolCallCount > 0
+      stepStatus !== "CANCELED"
     ) {
       return;
     }
-    if (stepStatus === "CANCELED") {
-      this.finishChildTurn(childOwner, "canceled", childOwner.lifecycle.lastError);
-    } else if (stepStatus === "ERROR") {
-      this.finishChildTurn(childOwner, "failed", childOwner.lifecycle.lastError);
-    }
+    this.finishChildTurn(childOwner, "canceled");
   }
 
   private async processGenericStep(ctx: StepContext): Promise<void> {
@@ -1227,34 +1279,60 @@ class ActivityGeneration {
   // --- Child transcript draining ---
 
   private async drainChildTranscript(child: ChildState): Promise<void> {
-    await this.drainChildLines(child, null);
+    await this.drainChildLines(child);
   }
 
-  private async drainChildLines(child: ChildState, idleTimestamp: number | null): Promise<boolean> {
-    if (!isOpenChild(child) || !this.isActive()) return false;
-    let crossed = false;
-    let lines = await child.reader.readNewLines(this.controller.signal);
-    while (lines.length > 0 && this.isActive() && isOpenChild(child)) {
-      for (const line of lines) {
-        if (!this.isActive() || !isOpenChild(child)) break;
-        const step = parseRawStep(line);
+  private async drainChildLines(
+    child: ChildState,
+    boundary?:
+      | { progressTimestamp: number | null }
+      | { idleTimestamp: number | null; failure?: { reason?: string } },
+  ): Promise<boolean> {
+    while (this.isActive() && isOpenChild(child)) {
+      const { lines, index } = await this.nextBatch(child);
+      if (!lines.length) break;
+      this.pollChanged = true;
+      for (let i = index; i < lines.length; i++) {
+        if (!this.isActive() || !isOpenChild(child)) return false;
+        const step = parseRawStep(lines[i]!);
         if (!step) continue;
-        if (isIdleFollowUpStep(step, idleTimestamp, crossed)) {
-          if (child.lifecycle.phase === "running") {
-            this.finishChildTurn(
-              child,
-              plannerTerminalState(child.lifecycle.lastPlannerStatus),
-              child.lifecycle.lastError,
-            );
+        let crossed = false;
+        if (boundary && this.isChildWakeStep(child, step)) {
+          const incomingTimestamp = messageTimestamp(step.content) ?? parseIsoTimestamp(step.created_at);
+          if ("progressTimestamp" in boundary) {
+            // A notice may split turns here. Without one, ordinary polling resumes in the same turn.
+            const { progressTimestamp } = boundary;
+            const defer = progressTimestamp !== null && incomingTimestamp !== null
+              ? progressTimestamp < incomingTimestamp
+              : child.lifecycle.phase === "running" && child.lifecycle.sawPlannerResponse;
+            if (defer) {
+              child.pendingLines = { lines, index: i };
+              return false;
+            }
+          } else {
+            const { idleTimestamp, failure } = boundary;
+            if (idleTimestamp !== null && incomingTimestamp !== null && idleTimestamp < incomingTimestamp) {
+              if (failure === undefined && child.pendingToolCalls.length > 0) {
+                // A later fatal notice may still need this wake to end the interrupted turn.
+                child.pendingLines = { lines, index: i };
+                return false;
+              }
+              if (!isStaleNotice(child, idleTimestamp)) this.settleRunningChild(child, failure);
+              crossed = true;
+            }
           }
-          crossed = true;
         }
         await this.processStep(child, step, { emit: true });
+        if (crossed) {
+          // One notice owns at most one transition; later turns may already be in this batch.
+          if (i + 1 < lines.length && this.isActive() && isOpenChild(child)) {
+            child.pendingLines = { lines, index: i + 1 };
+          }
+          return true;
+        }
       }
-      if (!this.isActive() || !isOpenChild(child)) break;
-      lines = await child.reader.readNewLines(this.controller.signal);
     }
-    return crossed;
+    return false;
   }
 
   private async drainChildTree(child: ChildState): Promise<void> {
@@ -1332,6 +1410,7 @@ class ActivityGeneration {
       prompt: invokeInput?.prompt ?? matchedInvocation?.prompt,
       cwd: fileUriToLocalPath(created.workspaceUris?.[0]) ?? parentCwd,
       reader: new JsonlFileReader(this.appDataDir, childId, params.transcriptPath),
+      pendingLines: null,
       pendingToolCalls: [],
       fallbackStepIndex: 0,
       depth: owner.depth + 1,
@@ -1470,6 +1549,7 @@ class ActivityGeneration {
       this.emitEvent({ type: "session.closed", sessionId: child.id }, options);
     }
     child.pendingToolCalls.length = 0;
+    child.pendingLines = null;
     child.reader.retire();
     child.lifecycle = { phase: "closed" };
   }

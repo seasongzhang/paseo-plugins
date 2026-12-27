@@ -1,4 +1,5 @@
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,11 +19,13 @@ import {
   MCP_LAZY_PROXY_DEFAULTS,
   STALL_RECOVERY_DEFAULTS,
   USAGE_QUOTA_DEFAULTS,
+  type localActivitySettingsSchema,
   type usageQuotaSettingsSchema,
 } from "../shared/settings.ts";
-import { swarmWatch } from "../shared/swarm.ts";
+import { swarmWatch, type SwarmWatchEvent } from "../shared/swarm.ts";
+import type { createSwarmWatchHandler } from "../server/swarm-subscription.ts";
 
-test("registers configured providers with shared settings and owner-scoped usage", async (t) => {
+function temporaryHome(t: TestContext) {
   const home = mkdtempSync(join(tmpdir(), "antigravity-home-"));
   const previous = process.env.PASEO_HOME;
   t.after(() => {
@@ -31,15 +34,96 @@ test("registers configured providers with shared settings and owner-scoped usage
     rmSync(home, { recursive: true, force: true });
   });
   process.env.PASEO_HOME = home;
+  return home;
+}
+
+test("startup only registers, subscribes to and reads the four current host settings", async (t) => {
+  temporaryHome(t);
+  const current = {
+    "stall-recovery": STALL_RECOVERY_DEFAULTS,
+    "usage-quota": USAGE_QUOTA_DEFAULTS,
+    "mcp-lazy-proxy": MCP_LAZY_PROXY_DEFAULTS,
+    "local-activity": LOCAL_ACTIVITY_DEFAULTS,
+  };
+  for (const legacy of [
+    { version: 1, values: { enabled: true, maxReconnects: 2 } },
+    { version: 1, values: { enabled: "invalid" } },
+    { version: 2, values: { enabled: true } },
+  ]) {
+    const documents = new Map<string, { version: number; values: unknown }>([
+      ["crash-recovery", legacy],
+    ]);
+    for (const [id, values] of Object.entries(current)) documents.set(id, { version: 1, values });
+    const registered: string[] = [];
+    const subscribed: string[] = [];
+    const reads: string[] = [];
+    const cleanup = contribute({
+      registerSettings({ id, version, schema }: SettingsDefinition) {
+        registered.push(id);
+        return {
+          subscribe() {
+            subscribed.push(id);
+            return () => {};
+          },
+          async read() {
+            reads.push(id);
+            const doc = documents.get(id)!;
+            const parsed = schema.safeParse(doc.values);
+            return doc.version === version && parsed.success
+              ? { status: "ready", revision: id, values: parsed.data }
+              : { status: "invalid", revision: id, error: "Invalid settings" };
+          },
+        };
+      },
+      registerProvider() {},
+      registerUsageSource() {},
+    } as unknown as PluginServerContext);
+    await setImmediate();
+    cleanup();
+    for (const ids of [registered, subscribed, reads]) {
+      assert.deepEqual(ids.sort(), Object.keys(current).sort());
+    }
+  }
+});
+
+test("provider and usage source labels follow the configuration on reload", (t) => {
+  const home = temporaryHome(t);
+  const main = "better-paseo-antigravity";
+  const custom = main + "-work";
+  for (const [mainLabel, customLabel, expected] of [
+    [" Personal ", " Work team ", ["Personal", "Work team"]],
+    ["  ", "", ["Better Paseo Antigravity", "Better Paseo Antigravity (work)"]],
+  ] as const) {
+    const providers = { [main]: { label: mainLabel }, [custom]: { label: customLabel } };
+    writeFileSync(join(home, "config.json"), JSON.stringify({ agents: { providers } }));
+    const providerLabels: string[] = [];
+    const usageLabels: string[] = [];
+    const cleanup = contribute({
+      registerSettings() {
+        return { subscribe: () => () => {}, read: async () => ({ status: "invalid" }) };
+      },
+      registerProvider({ label }: ProviderRegistration) { providerLabels.push(label); },
+      registerUsageSource({ label }: UsageSourceRegistration) { usageLabels.push(label); },
+    } as unknown as PluginServerContext);
+    cleanup();
+    assert.deepEqual(providerLabels, expected);
+    assert.deepEqual(usageLabels, expected);
+  }
+});
+
+test("registers configured providers with shared settings and owner-scoped usage", async (t) => {
+  const home = temporaryHome(t);
   const names = ["alpha", "build-bot", "demo-1", "lab", "qa", "research", "work-42"];
   const ids = names.map(name => "better-paseo-antigravity-" + name);
   writeFileSync(join(home, "config.json"), JSON.stringify({
-    agents: { providers: Object.fromEntries(ids.map(id => [id, { label: "Host override" }])) },
+    agents: { providers: Object.fromEntries(ids.map(id => [id, {}])) },
   }));
   const providers: ProviderRegistration[] = [];
   const usageSources: UsageSourceRegistration[] = [];
   const registeredSettings: SettingsDefinition[] = [];
   const handledContracts: unknown[] = [];
+  let watch!: ReturnType<typeof createSwarmWatchHandler>;
+  let emitActivityState!: (state: PluginSettingsState<typeof localActivitySettingsSchema>) => void;
   let unsubscribed = 0;
   let emitUsageState:
     | ((state: PluginSettingsState<typeof usageQuotaSettingsSchema>) => void)
@@ -66,6 +150,8 @@ test("registers configured providers with shared settings and owner-scoped usage
           subscribe: (listener: (state: unknown) => void) => {
             if (definition.id === "usage-quota") {
               emitUsageState = listener as typeof emitUsageState;
+            } else if (definition.id === "local-activity") {
+              emitActivityState = listener;
             }
             return () => {
               unsubscribed++;
@@ -82,6 +168,7 @@ test("registers configured providers with shared settings and owner-scoped usage
       handle(contract: unknown, handler: unknown) {
         assert.equal(typeof handler, "function");
         handledContracts.push(contract);
+        if (contract === swarmWatch) watch = handler as typeof watch;
       },
     },
     {
@@ -110,11 +197,52 @@ test("registers configured providers with shared settings and owner-scoped usage
   );
   assert.deepEqual(handledContracts, [swarmWatch]);
 
+  await t.test("registered Swarm watch responds to local activity changes until aborted", async (t) => {
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    const events: SwarmWatchEvent[] = [];
+    const refreshed: string[] = [];
+    const done = watch({ agentId: "agent-1" }, {
+      signal: controller.signal,
+      push: async event => { events.push(event); },
+      paseo: {
+        agents: {
+          ref: (id: string) => ({
+            refresh: async () => {
+              refreshed.push(id);
+              return { provider: "other" };
+            },
+          }),
+        },
+      } as unknown as Parameters<typeof watch>[1]["paseo"],
+    });
+    await setImmediate();
+    assert.deepEqual(events, [{ status: "disabled" }]);
+    assert.deepEqual(refreshed, []);
+
+    // A setting notification wakes both the disabled wait and the long foreign-provider poll.
+    emitActivityState({ status: "ready", revision: "on", values: { enabled: true } });
+    await setImmediate();
+    assert.deepEqual(refreshed, ["agent-1"]);
+    assert.deepEqual(events.at(-1), { status: "inactive" });
+    emitActivityState({ status: "ready", revision: "off", values: { enabled: false } });
+    await setImmediate();
+    assert.deepEqual(events, [{ status: "disabled" }, { status: "inactive" }, { status: "disabled" }]);
+
+    controller.abort();
+    await done;
+    emitActivityState({ status: "ready", revision: "on-again", values: { enabled: true } });
+    await setImmediate();
+    assert.equal(events.length, 3);
+    assert.deepEqual(refreshed, ["agent-1"]);
+  });
+
   assert.equal(providers.length, 1 + ids.length);
   const registration = providers[0]!;
   assert.equal(registration.id, "better-paseo-antigravity");
   assert.equal(registration.label, "Better Paseo Antigravity");
   assert.deepEqual(registration.command, ["agy", "acp", "--disable-telemetry"]);
+  assert.equal((registration as { catalogRefresh?: string }).catalogRefresh, "on_demand");
   assert.equal(typeof registration.connect, "function");
   assert.equal(typeof registration.status, "function");
   assert.equal(typeof registration.getCatalogCacheKey, "function");
@@ -125,6 +253,7 @@ test("registers configured providers with shared settings and owner-scoped usage
     assert.equal(custom.label, `Better Paseo Antigravity (${names[index]})`);
     assert.equal(custom.requiresConfiguration, true);
     assert.deepEqual(custom.command, registration.command);
+    assert.equal((custom as { catalogRefresh?: string }).catalogRefresh, "on_demand");
     assert.equal(typeof custom.connect, "function");
     assert.equal(typeof custom.status, "function");
     assert.equal(typeof custom.getCatalogCacheKey, "function");
