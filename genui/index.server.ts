@@ -1,7 +1,15 @@
 import { mkdir } from "node:fs/promises";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { checkSpec, renderReplyMarkdown, repairRequest, REPAIR_MARKER } from "./shared/fallback";
+import { checkSpec, renderReplyMarkdown, repairRequest, REPAIR_MARKER, turnReply } from "./shared/fallback";
+import {
+  canDeferInstructions,
+  DEFERRED_INSTRUCTIONS_KEY,
+  hasDeferredInstructions,
+  shouldSkipSpawnedAgent,
+} from "./shared/agent-scope";
 import { buildFullInstructions, GENUI_MARKER } from "./shared/instructions";
+
+import { GENUI_OFF_ENV, genuiOptedOut } from "./shared/opt-out";
 import {
   appendDemoRpc,
   checkUiRpc,
@@ -96,12 +104,28 @@ export default function contribute(server: PluginServerContext) {
   };
 
   server.before("agent.create", async ({ request }) => {
+    // Surfaces that draw replies as plain Markdown (paseo-bots chats) show ```ui blocks as raw code,
+    // so their agents must not be told to write them. The agent.create payload carries only config and
+    // env (no labels), so read the system prompt: paseo-bots always opens it with its persona line, and
+    // any agent can opt out by putting GENUI_OFF_MARKER in its system prompt.
+    const prompt = request.config.systemPrompt ?? "";
+    if (genuiOptedOut(prompt)) {
+      // The session_open payload has no system prompt, so flag the agent through its env for the tool check there.
+      return { ...request, env: { ...request.env, [GENUI_OFF_ENV]: "1" } };
+    }
     const current = await settings.read();
     if (current.status === "ready" && !current.values.autoInstructions) return;
-    const webOn = current.status === "ready" ? current.values.webLookups : true;
-    const extraFolders = current.status === "ready" ? parseFolders(current.values.extraFolders) : [];
     const existing = request.config.systemPrompt ?? "";
     if (existing.includes(GENUI_MARKER)) return;
+    // The create request has no labels, so a child agent can only be told apart when its session
+    // opens. Leave the instructions for that hook, but only on a host that will deliver them there;
+    // on an older host keep adding them now, so no agent ever loses them.
+    if (current.status === "ready" && current.values.skipSpawnedAgents && canDeferInstructions(request)) {
+      const stored = (request as { metadata?: Record<string, unknown> }).metadata;
+      return { ...request, metadata: { ...stored, [DEFERRED_INSTRUCTIONS_KEY]: true } } as unknown as typeof request;
+    }
+    const webOn = current.status === "ready" ? current.values.webLookups : true;
+    const extraFolders = current.status === "ready" ? parseFolders(current.values.extraFolders) : [];
     return {
       ...request,
       config: {
@@ -109,6 +133,16 @@ export default function contribute(server: PluginServerContext) {
         systemPrompt: [existing, buildFullInstructions(webOn, extraFolders)].filter(Boolean).join("\n\n"),
       },
     };
+  });
+
+  // Last timeline sequence seen when each agent's turn began, so a turn not started by a
+  // user_message (a queued or injected prompt) does not read the previous turn's reply.
+  const turnStart = new Map<string, number>();
+  server.on("agent.turn_started", async (event, { paseo }) => {
+    const page = await paseo.agents.ref(event.agent.id).timeline.refetch({ direction: "tail", limit: 1 });
+    if (page.error) return;
+    const last = page.entries.at(-1);
+    turnStart.set(event.agent.id, last ? last.seqEnd : 0);
   });
 
   // A ```ui block that fails shows the user an error box. Send the errors back so the
@@ -121,11 +155,11 @@ export default function contribute(server: PluginServerContext) {
     const page = await agent.timeline.refetch({ direction: "tail", limit: 40 });
     if (page.error) return;
     const items = page.entries.map((entry) => entry.item);
+    const start = turnStart.get(event.agent.id);
+    turnStart.delete(event.agent.id);
     const lastUser = items.findLastIndex((item) => item.type === "user_message");
     if (lastUser >= 0 && items[lastUser].type === "user_message" && items[lastUser].text.startsWith(REPAIR_MARKER)) return;
-    const reply = items
-      .slice(lastUser + 1)
-      .flatMap((item) => (item.type === "assistant_message" ? [item.text] : []));
+    const reply = turnReply(page.entries, start);
     const request = await repairRequest(reply, (req) => loadAgentFile(paseo, event.agent.id, req.path, req));
     if (request !== null) await agent.send(request);
   });
@@ -138,14 +172,25 @@ export default function contribute(server: PluginServerContext) {
 
   server.before("agent.session_open", async ({ request }) => {
     const current = await settings.read();
-    const renderTool = current.status !== "ready" || current.values.autoInstructions;
+    const { [GENUI_OFF_ENV]: optedOut, ...env } = request.env;
+    const renderTool = optedOut !== "1" && (current.status !== "ready" || current.values.autoInstructions);
     const storageDir = agentStorageDir(request.agentId);
     await mkdir(storageDir, { recursive: true }).catch(() => undefined);
     return {
       ...request,
+      ...(hasDeferredInstructions((request as { metadata?: Record<string, unknown> }).metadata) && renderTool &&
+        !shouldSkipSpawnedAgent(true, request.labels) ? {
+          appendSystemPrompt: [
+            ...((request as { appendSystemPrompt?: string[] }).appendSystemPrompt ?? []),
+            buildFullInstructions(
+              current.status === "ready" ? current.values.webLookups : true,
+              current.status === "ready" ? parseFolders(current.values.extraFolders) : [],
+            ),
+          ],
+        } : {}),
       tools: renderTool ? [...request.tools, renderUiTool] : request.tools,
       env: {
-        ...request.env,
+        ...env,
         BB_THREAD_STORAGE: storageDir,
         PASEO_THREAD_STORAGE: storageDir,
       },

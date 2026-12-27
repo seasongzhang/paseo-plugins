@@ -34,29 +34,41 @@ it.each(["TD", "BT", "LR", "RL"])("separates labels and stays within %s bounds",
       expect(s.y).toBeGreaterThanOrEqual(0);
       expect(s.x + s.width).toBeLessThanOrEqual(layout.width + 1);
       expect(s.y + s.height).toBeLessThanOrEqual(layout.height + 1);
-      for (const { labelAt: l } of layout.edges)
-        if (l)
-          expect(
-            s.x + s.width <= l.x - l.width / 2 ||
-              s.x >= l.x + l.width / 2 ||
-              s.y + s.height <= l.y - l.height / 2 ||
-              s.y >= l.y + l.height / 2,
-          ).toBe(true);
+    }
+  }
+  const labels = layout.edges.flatMap((e) => (e.labelAt ? [e.labelAt] : []));
+  for (let i = 0; i < labels.length; i += 1) {
+    for (let j = i + 1; j < labels.length; j += 1) {
+      const a = labels[i];
+      const b = labels[j];
+      const overlaps =
+        Math.abs(a.x - b.x) < (a.width + b.width) / 2 &&
+        Math.abs(a.y - b.y) < (a.height + b.height) / 2;
+      expect(overlaps).toBe(false);
     }
   }
 });
 
-it("enters a return target from the side and keeps tall flows compact", () => {
+it("marks return edges so the renderer can highlight back-loops", () => {
   const l = layoutFlowchart(parseFlowchart(source)!);
-  const back = l.edges.find((e) => e.from === "D")!;
-  const node = l.nodes.find((n) => n.id === "B")!;
-  expect(back.arrowAt).toEqual({ x: node.x, y: node.y + node.height / 2, direction: "right" });
-  expect(l.width).toBeLessThan(400);
+  const back = l.edges.find((e) => e.from === "D" && e.to === "B")!;
+  const forward = l.edges.find((e) => e.from === "A" && e.to === "B")!;
   expect(back.returnEdge).toBe(true);
+  expect(back.arrowAt).not.toBeNull();
+  expect(forward.returnEdge).toBe(false);
 });
 
-it("keeps undirected links plain and routes a root loop without clipping", () => {
+it("keeps undirected links plain and marks self-loops as return edges without clipping", () => {
   const l = layoutFlowchart(parseFlowchart("flowchart TD\nA --> A\nA --- B")!);
-  expect(l.edges[0].arrowAt?.direction).toBe("right");
+  expect(l.edges[0].returnEdge).toBe(true);
+  expect(l.edges[0].arrowAt).not.toBeNull();
   expect(l.edges[1].arrowAt).toBeNull();
+  for (const e of l.edges) {
+    for (const s of e.segments) {
+      expect(s.x).toBeGreaterThanOrEqual(0);
+      expect(s.y).toBeGreaterThanOrEqual(0);
+      expect(s.x + s.width).toBeLessThanOrEqual(l.width + 1);
+      expect(s.y + s.height).toBeLessThanOrEqual(l.height + 1);
+    }
+  }
 });

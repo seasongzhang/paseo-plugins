@@ -23,7 +23,7 @@ export function createGenUiFenceEmbed(
     send,
   }: GenUiFenceEmbedProps) {
     if (language === "app") {
-      return <AppBlockView html={code} complete={complete} theme={theme} />;
+      return <AppBlockView html={code} complete={complete} theme={theme} platform={platform} />;
     }
     return (
       <GenUiRpcContext.Provider value={rpc}>
