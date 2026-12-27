@@ -11,8 +11,8 @@ import { installHostNoticeStyle } from "./client/components/host-notice";
 import { installChatFind } from "./client/components/chat-find";
 import {
   installPathLinkMenu,
-  markHostConnectionType,
   markLocalPathHost,
+  recordHostSummary,
 } from "./client/components/path-link-menu";
 import { installSelectionActions } from "./client/components/selection-actions";
 import { installWorkspaceFileClient } from "./client/components/workspace-file-open";
@@ -58,6 +58,7 @@ function toJsonValue(value: unknown): JsonValue {
 
 type ObservedHost = {
   readonly serverId?: string;
+  readonly label?: string;
   readonly activeConnection?: { readonly type?: string } | null;
 };
 
@@ -86,7 +87,7 @@ function PathHostLocalityObserver() {
   }, [isLocal, paseo]);
   useEffect(() => {
     for (const host of hosts) {
-      markHostConnectionType(host.serverId, host.activeConnection?.type);
+      recordHostSummary(host.serverId, host.label, host.activeConnection?.type);
     }
   }, [hosts]);
   return null;

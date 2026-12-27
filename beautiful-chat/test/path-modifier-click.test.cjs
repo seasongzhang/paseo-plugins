@@ -130,6 +130,11 @@ class FakeElement {
     list.push(fn);
     this.listeners.set(type, list);
   }
+  click() {
+    for (const fn of this.listeners.get("click") ?? []) {
+      fn({ detail: 1, preventDefault: () => {}, stopPropagation: () => {} });
+    }
+  }
   showModal() {
     this.open = true;
   }
@@ -149,11 +154,14 @@ function createFakeDom(pathname = "/h/srv_local/agent/agent_1") {
   const winListeners = new Map();
   const body = new FakeElement("body");
   const dialogs = [];
+  const menus = [];
+  const storage = new Map();
   const doc = {
     body,
     createElement(tag) {
       const el = new FakeElement(tag);
       if (tag === "dialog") dialogs.push(el);
+      if (tag === "div") menus.push(el);
       return el;
     },
     getSelection() {
@@ -186,6 +194,11 @@ function createFakeDom(pathname = "/h/srv_local/agent/agent_1") {
     location: { pathname },
     innerWidth: 1280,
     innerHeight: 800,
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => { storage.set(k, String(v)); },
+      removeItem: (k) => { storage.delete(k); },
+    },
     setTimeout: () => 1,
     clearTimeout: () => {},
     addEventListener(type, fn, capture) {
@@ -201,7 +214,7 @@ function createFakeDom(pathname = "/h/srv_local/agent/agent_1") {
       );
     },
   };
-  return { doc, win, dialogs };
+  return { doc, win, dialogs, menus, storage };
 }
 
 function loadPathLinkMenu(globals = {}) {
@@ -631,6 +644,137 @@ test("markHostConnectionType identifies directSocket local host even before host
   assert.equal(localCalls.length, 2);
   assert.equal(localCalls[1].open, true);
   assert.equal(localCalls[1].path, "/workspace/demo/report.html");
+
+  c1();
+  c2();
+});
+
+test("Multi-host unknown locality prompts once with host labels, persists to localStorage, and opens silently thereafter", async () => {
+  const { doc, win, menus, storage } = createFakeDom("/h/srv_remote/agent/agent_remote");
+  const mod = loadPathLinkMenu({ document: doc, window: win, Element: FakeElement });
+
+  const remoteCalls = [];
+  const localCalls = [];
+
+  const remoteClient = {
+    paseo: {
+      hosts: { list: async () => ({ self: { serverId: "srv_remote", label: "Remote Box" } }) },
+      agents: { ref: () => ({ refresh: async () => ({ agent: { cwd: "/workspace/demo" } }) }) },
+      workspaces: { ref: () => ({ directory: null, refresh: async () => null }) },
+    },
+    rpc: async (_contract, input) => {
+      remoteCalls.push(input);
+      return { revealed: input.path, launch: "completed", policy: { path: input.path, risky: false, outsideWorkingFolder: false }, error: null };
+    },
+  };
+
+  const localClient = {
+    paseo: {
+      hosts: { list: async () => ({ self: { serverId: "srv_local" } }) },
+      agents: { ref: () => ({ refresh: async () => null }) },
+      workspaces: { ref: () => ({ directory: null, refresh: async () => null }) },
+    },
+    rpc: async (_contract, input) => {
+      localCalls.push(input);
+      if (input.check) {
+        if (input.path.startsWith("/workspace/")) {
+          return { revealed: null, launch: null, policy: { path: input.path, risky: false, outsideWorkingFolder: null }, error: null };
+        }
+        return { revealed: null, launch: null, policy: null, error: "ENOENT" };
+      }
+      return { revealed: input.path, launch: "completed", policy: null, error: null };
+    },
+  };
+
+  const c1 = mod.installPathLinkMenu(remoteClient);
+  const c2 = mod.installPathLinkMenu(localClient);
+  // Label supplied via useHosts() summary (like Paseo 0.22 without activeConnection)
+  mod.recordHostSummary("srv_local", "Laptop");
+  mod.recordHostSummary("srv_remote", "Remote Box");
+  await flush();
+
+  const reply = new FakeElement("div", { "data-testid": "assistant-message" });
+  const link = new FakeElement("a", { href: "file:///workspace/demo/report.html" }, reply);
+
+  // 1st Cmd+Click: locality unknown -> opens 1-time chooser, no RPC fired yet
+  doc.dispatchClick({
+    button: 0,
+    metaKey: true,
+    altKey: false,
+    clientX: 200,
+    clientY: 200,
+    target: link,
+    preventDefault: () => {},
+    stopPropagation: () => {},
+    stopImmediatePropagation: () => {},
+  });
+  await flush();
+
+  assert.equal(remoteCalls.length, 0);
+  assert.equal(localCalls.length, 0);
+
+  const chooserMenu = menus.find((m) => m.attrs.get("role") === "menu" && m.children.some((c) => c.attrs.get("data-bc-host-choice")));
+  assert.ok(chooserMenu, "chooser menu should be rendered");
+  const choiceButtons = chooserMenu.children.filter((c) => c.attrs.has("data-bc-host-choice"));
+  assert.equal(choiceButtons.length, 2);
+  const laptopBtn = choiceButtons.find((b) => b.attrs.get("data-bc-host-choice") === "srv_local");
+  const remoteBtn = choiceButtons.find((b) => b.attrs.get("data-bc-host-choice") === "srv_remote");
+  assert.equal(laptopBtn?.textContent, "Laptop");
+  assert.equal(remoteBtn?.textContent, "Remote Box (当前会话)");
+
+  // User picks Laptop once -> saved in localStorage AND immediately opens on srv_local!
+  laptopBtn.click();
+  await flush();
+
+  assert.equal(storage.get(mod.PREFERRED_OPEN_HOST_STORAGE_KEY), "srv_local");
+  assert.equal(remoteCalls.length, 0);
+  assert.equal(localCalls.length, 2);
+  assert.equal(localCalls[1].open, true);
+  assert.equal(localCalls[1].path, "/workspace/demo/report.html");
+
+  // 2nd click (Opt+Cmd+Click): zero chooser, directly reveals on srv_local!
+  localCalls.length = 0;
+  remoteCalls.length = 0;
+  doc.dispatchClick({
+    button: 0,
+    metaKey: true,
+    altKey: true,
+    clientX: 200,
+    clientY: 200,
+    target: link,
+    preventDefault: () => {},
+    stopPropagation: () => {},
+    stopImmediatePropagation: () => {},
+  });
+  await flush();
+
+  assert.equal(remoteCalls.length, 0);
+  assert.equal(localCalls.length, 2);
+  assert.equal(localCalls[0].check, true);
+  assert.equal(localCalls[1].open, false);
+  assert.equal(localCalls[1].path, "/workspace/demo/report.html");
+
+  // 3rd click on remote-only file: probes srv_local (ENOENT) -> falls back to srv_remote!
+  localCalls.length = 0;
+  remoteCalls.length = 0;
+  const remoteOnly = new FakeElement("a", { href: "/tmp/remote-only.log" }, reply);
+  doc.dispatchClick({
+    button: 0,
+    metaKey: true,
+    altKey: false,
+    clientX: 200,
+    clientY: 200,
+    target: remoteOnly,
+    preventDefault: () => {},
+    stopPropagation: () => {},
+    stopImmediatePropagation: () => {},
+  });
+  await flush();
+
+  assert.equal(localCalls.length, 1);
+  assert.equal(remoteCalls.length, 2);
+  assert.equal(remoteCalls[1].open, true);
+  assert.equal(remoteCalls[1].path, "/tmp/remote-only.log");
 
   c1();
   c2();

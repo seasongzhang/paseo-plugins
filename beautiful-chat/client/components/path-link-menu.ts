@@ -206,22 +206,29 @@ export function extractDocumentPathFromElement(target: Element | null): Extracte
 interface ModClickHostEntry {
   client: PluginClientContext;
   serverId: string | null;
+  label: string | null;
   /** true = confirmed local desktop host, false = confirmed remote, null = not yet observed */
   isLocal: boolean | null;
+  serverIdReady?: Promise<void>;
   hide: () => void;
   showError: (message: string) => void;
   showOpenDialog: (policy: OpenPathPolicy, context: PathContext) => void;
   isDialogOpen: () => boolean;
+  onEvent?: (event: MouseEvent) => void;
 }
 
 interface ModClickCoordinator {
   entries: Map<PluginClientContext, ModClickHostEntry>;
   localityByServerId: Map<string, boolean>;
+  labelByServerId: Map<string, string>;
+  handlerVersion?: number;
   listener: ((event: MouseEvent) => void) | null;
   onEvent: ((event: MouseEvent) => void) | null;
 }
 
 const MOD_CLICK_GLOBAL_KEY = "__beautifulChatPathModClickV2";
+const MOD_CLICK_HANDLER_VERSION = 3;
+export const PREFERRED_OPEN_HOST_STORAGE_KEY = "bc:preferred-open-host";
 
 function getModClickCoordinator(): ModClickCoordinator {
   const g = globalThis as unknown as Record<string, ModClickCoordinator | undefined>;
@@ -230,14 +237,44 @@ function getModClickCoordinator(): ModClickCoordinator {
     coordinator = {
       entries: new Map(),
       localityByServerId: new Map(),
+      labelByServerId: new Map(),
       listener: null,
       onEvent: null,
     };
     g[MOD_CLICK_GLOBAL_KEY] = coordinator;
-  } else if (!coordinator.localityByServerId) {
-    coordinator.localityByServerId = new Map();
+  } else {
+    if (!coordinator.localityByServerId) coordinator.localityByServerId = new Map();
+    if (!coordinator.labelByServerId) coordinator.labelByServerId = new Map();
   }
   return coordinator;
+}
+
+/** Reads this device's remembered local open host serverId from localStorage. */
+export function readPreferredOpenHost(): string | null {
+  try {
+    const raw =
+      typeof window !== "undefined" && window.localStorage
+        ? window.localStorage.getItem(PREFERRED_OPEN_HOST_STORAGE_KEY)
+        : null;
+    const trimmed = raw?.trim() ?? "";
+    return trimmed || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Persists (or clears) this device's preferred local open host serverId in localStorage. */
+export function writePreferredOpenHost(serverId: string | null): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    if (serverId && serverId.trim()) {
+      window.localStorage.setItem(PREFERRED_OPEN_HOST_STORAGE_KEY, serverId.trim());
+    } else {
+      window.localStorage.removeItem(PREFERRED_OPEN_HOST_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota / sandbox errors.
+  }
 }
 
 /** Records whether a connected host's Paseo client is the local desktop daemon. */
@@ -256,6 +293,37 @@ const LOCAL_CONNECTION_TYPES = new Set(["directSocket", "directPipe", "local", "
 const REMOTE_CONNECTION_TYPES = new Set(["relay", "remoteSsh", "routed"]);
 
 /**
+ * Records a host's human-readable label and (when available) infers locality
+ * from Paseo's `useHosts()` `activeConnection.type`.
+ * Race-safe: caches by `serverId` even if `hosts.list()` has not resolved yet.
+ */
+export function recordHostSummary(
+  serverId: string | null | undefined,
+  label: string | null | undefined,
+  connectionType?: string | null | undefined,
+): void {
+  if (!serverId) return;
+  const coordinator = getModClickCoordinator();
+  if (label && label.trim()) {
+    coordinator.labelByServerId.set(serverId, label.trim());
+    for (const entry of coordinator.entries.values()) {
+      if (entry.serverId === serverId) entry.label = label.trim();
+    }
+  }
+  if (!connectionType) return;
+  let isLocal: boolean | null = null;
+  if (LOCAL_CONNECTION_TYPES.has(connectionType)) isLocal = true;
+  else if (REMOTE_CONNECTION_TYPES.has(connectionType)) isLocal = false;
+  if (isLocal === null) return;
+  coordinator.localityByServerId.set(serverId, isLocal);
+  for (const entry of coordinator.entries.values()) {
+    if (entry.serverId === serverId && entry.isLocal !== true) {
+      entry.isLocal = isLocal;
+    }
+  }
+}
+
+/**
  * Infers host locality from Paseo's `useHosts()` `activeConnection.type`.
  * Race-safe: caches by `serverId` even if `hosts.list()` has not resolved yet.
  */
@@ -263,18 +331,7 @@ export function markHostConnectionType(
   serverId: string | null | undefined,
   connectionType: string | null | undefined,
 ): void {
-  if (!serverId || !connectionType) return;
-  let isLocal: boolean | null = null;
-  if (LOCAL_CONNECTION_TYPES.has(connectionType)) isLocal = true;
-  else if (REMOTE_CONNECTION_TYPES.has(connectionType)) isLocal = false;
-  if (isLocal === null) return;
-  const coordinator = getModClickCoordinator();
-  coordinator.localityByServerId.set(serverId, isLocal);
-  for (const entry of coordinator.entries.values()) {
-    if (entry.serverId === serverId && entry.isLocal !== true) {
-      entry.isLocal = isLocal;
-    }
-  }
+  recordHostSummary(serverId, undefined, connectionType);
 }
 
 interface MenuOpenRequest {
@@ -425,6 +482,9 @@ const MENU_CSS = `
 .item:hover, .item:focus-visible { background: var(--hover); }
 .item:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 .note { max-width: 420px; padding: 6px 10px; white-space: normal; overflow-wrap: anywhere; }
+.chooser-title { max-width: 300px; padding: 6px 10px 2px; font-weight: 600; font-size: 13px; }
+.chooser-sub { max-width: 300px; padding: 0 10px 6px; font-size: 11.5px; line-height: 16px; opacity: 0.72; white-space: normal; }
+.divider { height: 1px; margin: 4px 6px; background: var(--border); }
 .dialog { width: min(440px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 16px; }
 .dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
 .title { margin: 0 0 12px; font-size: 15px; line-height: 20px; }
@@ -624,6 +684,77 @@ export function installPathLinkMenu(client: PluginClientContext): () => void {
     if (ABSOLUTE_PATH.test(path) || context.cwd) {
       addItem("Open in Default App", () => confirmOpen(path, context));
       addItem("Show in File Manager", () => shell(path, context, false));
+      if (coordinator.entries.size > 1) {
+        const savedId = readPreferredOpenHost();
+        const savedLabel = savedId
+          ? (coordinator.labelByServerId.get(savedId) ??
+            [...coordinator.entries.values()].find((e) => e.serverId === savedId)?.label ??
+            savedId)
+          : "未设置";
+        const sep = document.createElement("div");
+        sep.className = "divider";
+        menu.appendChild(sep);
+        addItem(`本地打开主机: ${savedLabel}…`, () => {
+          showLocalHostChooser(x, y, anchor, hostEntry, (chosen) => {
+            if (chosen.serverId) writePreferredOpenHost(chosen.serverId);
+          });
+        });
+      }
+    }
+
+    const paletteSource = anchor ?? document.body;
+    const textColor =
+      typeof getComputedStyle === "function" && paletteSource
+        ? getComputedStyle(paletteSource).color
+        : "";
+    for (const [name, value] of Object.entries(paletteFor(textColor))) {
+      menu.style.setProperty(`--${name}`, value);
+      dialog.style.setProperty(`--${name}`, value);
+    }
+    host.style.setProperty("display", "block", "important");
+    const left = Math.min(x, window.innerWidth - menu.offsetWidth - GAP);
+    const top = Math.min(y, window.innerHeight - menu.offsetHeight - GAP);
+    host.style.setProperty("left", `${Math.max(GAP, left)}px`, "important");
+    host.style.setProperty("top", `${Math.max(GAP, top)}px`, "important");
+  };
+
+  const hostDisplayLabel = (entry: ModClickHostEntry): string =>
+    (entry.serverId && coordinator.labelByServerId.get(entry.serverId)) ||
+    entry.label ||
+    entry.serverId ||
+    "Unknown Host";
+
+  const showLocalHostChooser = (
+    x: number,
+    y: number,
+    anchor: Element | null,
+    owner: ModClickHostEntry | null,
+    onPick: (chosen: ModClickHostEntry) => void,
+  ) => {
+    if (disposed) return;
+    hide();
+    menu.replaceChildren();
+    menu.style.display = "flex";
+
+    const title = document.createElement("div");
+    title.className = "chooser-title";
+    title.textContent = "选择当前电脑（仅需选一次）";
+    const sub = document.createElement("div");
+    sub.className = "chooser-sub";
+    sub.textContent = "之后 ⌘+点击 / ⌥+⌘+点击 会直接在这台电脑打开同步文件";
+    menu.append(title, sub);
+
+    const savedId = readPreferredOpenHost();
+    const candidates = [...coordinator.entries.values()].filter((e) => Boolean(e.serverId));
+    for (const candidate of candidates) {
+      const tags: string[] = [];
+      if (candidate === owner) tags.push("当前会话");
+      if (savedId && candidate.serverId === savedId) tags.push("当前已选");
+      const suffix = tags.length > 0 ? ` (${tags.join(" · ")})` : "";
+      const btn = buttonFor(`${hostDisplayLabel(candidate)}${suffix}`, () => onPick(candidate));
+      btn.setAttribute("role", "menuitem");
+      if (candidate.serverId) btn.setAttribute("data-bc-host-choice", candidate.serverId);
+      menu.appendChild(btn);
     }
 
     const paletteSource = anchor ?? document.body;
@@ -717,6 +848,7 @@ export function installPathLinkMenu(client: PluginClientContext): () => void {
   const hostEntry: ModClickHostEntry = {
     client,
     serverId: null,
+    label: null,
     isLocal: null,
     hide,
     showError,
@@ -725,16 +857,25 @@ export function installPathLinkMenu(client: PluginClientContext): () => void {
   };
   coordinator.entries.set(client, hostEntry);
 
-  void client.paseo?.hosts?.list?.().then((dir) => {
-    const id = dir?.self?.serverId;
-    if (typeof id === "string" && id) {
-      hostEntry.serverId = id;
-      const known = coordinator.localityByServerId.get(id);
-      if (known !== undefined && hostEntry.isLocal === null) {
-        hostEntry.isLocal = known;
+  hostEntry.serverIdReady = Promise.resolve(client.paseo?.hosts?.list?.())
+    .then((dir) => {
+      const id = dir?.self?.serverId;
+      const selfLabel = (dir?.self as { label?: string } | undefined)?.label;
+      if (typeof id === "string" && id) {
+        hostEntry.serverId = id;
+        if (typeof selfLabel === "string" && selfLabel.trim()) {
+          hostEntry.label = selfLabel.trim();
+          if (!coordinator.labelByServerId.has(id)) {
+            coordinator.labelByServerId.set(id, selfLabel.trim());
+          }
+        }
+        const known = coordinator.localityByServerId.get(id);
+        if (known !== undefined && hostEntry.isLocal === null) {
+          hostEntry.isLocal = known;
+        }
       }
-    }
-  }).catch(() => {});
+    })
+    .catch(() => {});
 
   const pickOwner = (route: RouteHostContext | null): ModClickHostEntry | null => {
     if (route?.serverId) {
@@ -774,34 +915,34 @@ export function installPathLinkMenu(client: PluginClientContext): () => void {
     return "";
   };
 
-  const dispatchModifierClick = async (
-    mode: ModifierClickAction,
-    extracted: ExtractedDocumentLink,
-  ) => {
-    const surface = extracted.element.closest?.("[data-bcagent]");
-    const route = parseRouteHostContext(
-      typeof window !== "undefined" ? window.location?.pathname ?? "" : "",
-    );
-    const owner = pickOwner(route);
-    if (!owner) return;
-
-    const context: PathContext = {
-      cwd: surface?.getAttribute("data-bccwd") ?? "",
-      agentId: surface?.getAttribute("data-bcagent") || route?.agentId || undefined,
-      workspaceId: surface?.getAttribute("data-bcworkspace") || route?.workspaceId || undefined,
-    };
-
-    let resolvedPath = extracted.path;
-    if (!ABSOLUTE_PATH.test(resolvedPath)) {
-      const cwd = await resolveRelativeCwd(owner, context);
-      if (cwd) {
-        context.cwd = cwd;
-        resolvedPath = joinWithCwd(cwd, resolvedPath);
-      }
-    } else {
-      resolvedPath = normalizeOpenPath(resolvedPath);
+  const findPreferredLocalHost = (owner: ModClickHostEntry): ModClickHostEntry | null => {
+    for (const entry of coordinator.entries.values()) {
+      if (entry.isLocal === true) return entry;
     }
+    const savedId = readPreferredOpenHost();
+    if (savedId) {
+      for (const entry of coordinator.entries.values()) {
+        if (entry.serverId === savedId) return entry;
+      }
+    }
+    if (owner.isLocal === false) {
+      const unknownSiblings = [...coordinator.entries.values()].filter(
+        (entry) => entry !== owner && entry.isLocal === null,
+      );
+      if (unknownSiblings.length === 1) {
+        return unknownSiblings[0] ?? null;
+      }
+    }
+    return null;
+  };
 
+  const executeModifierAction = async (
+    mode: ModifierClickAction,
+    owner: ModClickHostEntry,
+    localHost: ModClickHostEntry | null,
+    context: PathContext,
+    resolvedPath: string,
+  ) => {
     // Prefer opening on the local desktop machine when viewing a remote host's
     // session and the same path exists locally (e.g. Nutstore-synced workspace).
     let executor = owner;
@@ -809,41 +950,21 @@ export function installPathLinkMenu(client: PluginClientContext): () => void {
     let execPath = resolvedPath;
     let cachedPolicy: OpenPathPolicy | null = null;
 
-    if (ABSOLUTE_PATH.test(resolvedPath)) {
-      let localHost: ModClickHostEntry | null = null;
-      for (const entry of coordinator.entries.values()) {
-        if (entry.isLocal === true) {
-          localHost = entry;
-          break;
+    if (localHost && localHost !== owner && ABSOLUTE_PATH.test(resolvedPath)) {
+      try {
+        const probe = await localHost.client.rpc(revealPathRpc, {
+          cwd: "",
+          path: resolvedPath,
+          check: true,
+        });
+        if (!probe.error && probe.policy) {
+          executor = localHost;
+          execContext = { cwd: "" };
+          execPath = mode === "reveal" ? resolvedPath : probe.policy.path;
+          cachedPolicy = probe.policy;
         }
-      }
-      // If the active tab is confirmed remote (`owner.isLocal === false`) and no
-      // local host chat has mounted yet, a sole unmounted sibling host in a 2-host
-      // setup is the local desktop host — probe it read-only first.
-      if (!localHost && owner.isLocal === false) {
-        const unknownSiblings = [...coordinator.entries.values()].filter(
-          (entry) => entry !== owner && entry.isLocal === null,
-        );
-        if (unknownSiblings.length === 1) {
-          localHost = unknownSiblings[0] ?? null;
-        }
-      }
-      if (localHost && localHost !== owner) {
-        try {
-          const probe = await localHost.client.rpc(revealPathRpc, {
-            cwd: "",
-            path: resolvedPath,
-            check: true,
-          });
-          if (!probe.error && probe.policy) {
-            executor = localHost;
-            execContext = { cwd: "" };
-            execPath = mode === "reveal" ? resolvedPath : probe.policy.path;
-            cachedPolicy = probe.policy;
-          }
-        } catch {
-          // Local probe failed; fall back to the session's owning host.
-        }
+      } catch {
+        // Local probe failed; fall back to the session's owning host.
       }
     }
 
@@ -893,6 +1014,56 @@ export function installPathLinkMenu(client: PluginClientContext): () => void {
     }
   };
 
+  const dispatchModifierClick = async (
+    mode: ModifierClickAction,
+    extracted: ExtractedDocumentLink,
+    clickPoint: { x: number; y: number },
+  ) => {
+    const pending = [...coordinator.entries.values()]
+      .map((entry) => entry.serverIdReady)
+      .filter((p): p is Promise<void> => Boolean(p));
+    if (pending.length > 0) await Promise.allSettled(pending);
+
+    const surface = extracted.element.closest?.("[data-bcagent]");
+    const route = parseRouteHostContext(
+      typeof window !== "undefined" ? window.location?.pathname ?? "" : "",
+    );
+    const owner = pickOwner(route);
+    if (!owner) return;
+
+    const context: PathContext = {
+      cwd: surface?.getAttribute("data-bccwd") ?? "",
+      agentId: surface?.getAttribute("data-bcagent") || route?.agentId || undefined,
+      workspaceId: surface?.getAttribute("data-bcworkspace") || route?.workspaceId || undefined,
+    };
+
+    let resolvedPath = extracted.path;
+    if (!ABSOLUTE_PATH.test(resolvedPath)) {
+      const cwd = await resolveRelativeCwd(owner, context);
+      if (cwd) {
+        context.cwd = cwd;
+        resolvedPath = joinWithCwd(cwd, resolvedPath);
+      }
+    } else {
+      resolvedPath = normalizeOpenPath(resolvedPath);
+    }
+
+    let localHost: ModClickHostEntry | null = null;
+    if (ABSOLUTE_PATH.test(resolvedPath) && coordinator.entries.size > 1) {
+      localHost = findPreferredLocalHost(owner);
+      const identifiedHosts = [...coordinator.entries.values()].filter((e) => Boolean(e.serverId));
+      if (!localHost && identifiedHosts.length > 1) {
+        showLocalHostChooser(clickPoint.x, clickPoint.y, extracted.element, owner, (chosen) => {
+          if (chosen.serverId) writePreferredOpenHost(chosen.serverId);
+          void executeModifierAction(mode, owner, chosen, context, resolvedPath);
+        });
+        return;
+      }
+    }
+
+    await executeModifierAction(mode, owner, localHost, context, resolvedPath);
+  };
+
   const handleClickEvent = (event: MouseEvent) => {
     const mode = classifyModifierClick(event);
     if (!mode) return;
@@ -910,11 +1081,18 @@ export function installPathLinkMenu(client: PluginClientContext): () => void {
     event.stopPropagation();
     event.stopImmediatePropagation?.();
     for (const entry of coordinator.entries.values()) entry.hide();
-    void dispatchModifierClick(mode, extracted);
+    void dispatchModifierClick(mode, extracted, {
+      x: typeof event.clientX === "number" ? event.clientX : GAP,
+      y: typeof event.clientY === "number" ? event.clientY : GAP,
+    });
   };
+  hostEntry.onEvent = handleClickEvent;
 
   // Always point the single window-capture listener to the newest bundle's handler.
-  coordinator.onEvent = handleClickEvent;
+  if (!coordinator.handlerVersion || coordinator.handlerVersion <= MOD_CLICK_HANDLER_VERSION) {
+    coordinator.onEvent = handleClickEvent;
+    coordinator.handlerVersion = MOD_CLICK_HANDLER_VERSION;
+  }
   if (!coordinator.listener) {
     coordinator.listener = (event: MouseEvent) => {
       coordinator.onEvent?.(event);
@@ -936,6 +1114,10 @@ export function installPathLinkMenu(client: PluginClientContext): () => void {
       window.removeEventListener("click", coordinator.listener, true);
       coordinator.listener = null;
       coordinator.onEvent = null;
+      coordinator.handlerVersion = undefined;
+    } else if (coordinator.onEvent === handleClickEvent) {
+      const next = [...coordinator.entries.values()].find((e) => typeof e.onEvent === "function");
+      coordinator.onEvent = next?.onEvent ?? null;
     }
     if (activeMenuOpener === openForPress) activeMenuOpener = null;
     hide();
