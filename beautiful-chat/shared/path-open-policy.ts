@@ -40,6 +40,28 @@ export function isSafeOpenPath(path: string): boolean {
     && SAFE_OPEN_EXTENSIONS[extension.toLowerCase()] === true;
 }
 
+const EXECUTABLE_OPEN_EXTENSIONS: Record<string, true> = {
+  app: true, command: true, tool: true, terminal: true, workflow: true, action: true,
+  scpt: true, scptd: true, applescript: true, pkg: true, mpkg: true, dmg: true,
+  sh: true, bash: true, zsh: true, csh: true, ksh: true, fish: true,
+  jar: true, webloc: true, inetloc: true, fileloc: true,
+  exe: true, com: true, bat: true, cmd: true, ps1: true, msi: true, msp: true, scr: true, vbs: true, wsf: true,
+};
+
+/**
+ * True only for executable, installer, or shell-launcher file types that may
+ * run code when opened directly via the OS launcher. Documents, reports, code
+ * files, spreadsheets, and folders return false.
+ */
+export function isExecutableOpenPath(path: string): boolean {
+  const trimmed = path.replace(/[\\/]+$/, "");
+  const name = trimmed.split(/[\\/]/).at(-1) ?? "";
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return false;
+  const extension = name.slice(dot + 1).toLowerCase();
+  return EXECUTABLE_OPEN_EXTENSIONS[extension] === true;
+}
+
 /** An unknown working folder also requires confirmation. */
 export function requiresOpenConfirmation(policy: { risky: boolean; outsideWorkingFolder: boolean | null }): boolean {
   return policy.risky || policy.outsideWorkingFolder !== false;

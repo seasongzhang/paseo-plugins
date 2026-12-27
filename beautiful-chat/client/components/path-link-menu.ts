@@ -1,10 +1,15 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { copyText } from "@getpaseo/plugin/client/ui";
 import { Platform, type TextProps, type ViewProps } from "react-native";
-import { revealPathRpc, type OpenPathPolicy } from "../../shared/file-rpc";
+import { revealPathRpc, stripSelector, type OpenPathPolicy } from "../../shared/file-rpc";
 import { getEnhancerPreferences, updateEnhancerPreferences } from "../preferences";
-import { isSafeOpenPath, normalizeOpenPath, requiresOpenConfirmation } from "../../shared/path-open-policy";
-import { normalizeFileUrl } from "./markdown/link-target";
+import {
+  isExecutableOpenPath,
+  isSafeOpenPath,
+  normalizeOpenPath,
+  requiresOpenConfirmation,
+} from "../../shared/path-open-policy";
+import { decodeLocalPath, normalizeFileUrl } from "./markdown/link-target";
 import { radius } from "./theme-tokens";
 import {
   canOpenInWorkspaceFilePanel,
@@ -15,6 +20,191 @@ import {
 
 const GAP = 8;
 const ABSOLUTE_PATH = /^(?:[a-zA-Z]:[\\/]|[\\/])/;
+const WINDOWS_PATH = /^(?:[a-zA-Z]:[\\/]|\\\\)/;
+const URI_SCHEME = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const PASEO_INTERNAL_ROUTE =
+  /^\/(?:h\/|settings(?:\/|$|\?)|sessions(?:\/|$|\?)|login(?:\/|$|\?))/i;
+const CHAT_MESSAGE_CONTAINER =
+  '[data-testid="assistant-message"], [data-bcagent], [data-testid="agent-chat-scroll"]';
+
+export type ModifierClickAction = "open" | "reveal";
+
+export interface ModifierMouseEventLike {
+  button?: number;
+  metaKey?: boolean;
+  altKey?: boolean;
+  ctrlKey?: boolean;
+  shiftKey?: boolean;
+}
+
+/**
+ * Classifies a desktop left-click with macOS modifier keys:
+ * - Command + Left-click -> "open" (open with system default app)
+ * - Option + Command + Left-click -> "reveal" (open containing directory / Finder)
+ * - Plain left-click or any other combination -> null (leave host behavior untouched)
+ */
+export function classifyModifierClick(event: ModifierMouseEventLike): ModifierClickAction | null {
+  if ((event.button ?? 0) !== 0) return null;
+  if (!event.metaKey || event.ctrlKey || event.shiftKey) return null;
+  return event.altKey ? "reveal" : "open";
+}
+
+export interface RouteHostContext {
+  serverId?: string;
+  workspaceId?: string;
+  agentId?: string;
+}
+
+/** Parses Paseo web/desktop route paths (`/h/<serverId>/workspace/<wid>` or `/agent/<aid>`). */
+export function parseRouteHostContext(pathname: string): RouteHostContext | null {
+  if (!pathname) return null;
+  const hostMatch = /^\/h\/([^/]+)(?:\/(.*))?$/.exec(pathname);
+  if (!hostMatch) return null;
+  const decode = (raw?: string): string | undefined => {
+    if (!raw) return undefined;
+    try {
+      const value = decodeURIComponent(raw);
+      return value || undefined;
+    } catch {
+      return raw || undefined;
+    }
+  };
+  const serverId = decode(hostMatch[1]);
+  const rest = hostMatch[2] ?? "";
+  const wsMatch = /(?:^|\/)workspace\/([^/?#]+)/.exec(rest);
+  const agentMatch = /(?:^|\/)agent\/([^/?#]+)/.exec(rest);
+  return {
+    ...(serverId ? { serverId } : {}),
+    ...(wsMatch ? { workspaceId: decode(wsMatch[1]) } : {}),
+    ...(agentMatch ? { agentId: decode(agentMatch[1]) } : {}),
+  };
+}
+
+function joinWithCwd(cwd: string, relPath: string): string {
+  if (!cwd) return relPath;
+  const sep = WINDOWS_PATH.test(cwd) && cwd.includes("\\") ? "\\" : "/";
+  const base = cwd.replace(/[\\/]+$/, "");
+  const cleanRel = relPath.replace(/^[\\/]+/, "");
+  return normalizeOpenPath(`${base}${sep}${cleanRel}`);
+}
+
+function normalizeAnchorHrefToPath(
+  rawHref: string,
+  allowRelative: boolean,
+): string | null {
+  const trimmed = rawHref.trim();
+  if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("?") || trimmed.startsWith("//")) {
+    return null;
+  }
+  if (/^file:\/\//i.test(trimmed)) {
+    const decoded = normalizeFileUrl(trimmed);
+    return decoded ? stripSelector(decoded) : null;
+  }
+  if (WINDOWS_PATH.test(trimmed)) {
+    return stripSelector(decodeLocalPath(trimmed));
+  }
+  // Reject http:, https:, mailto:, paseo:, tel:, javascript:, data:, blob:, etc.
+  if (URI_SCHEME.test(trimmed)) return null;
+  if (trimmed.startsWith("/")) {
+    if (PASEO_INTERNAL_ROUTE.test(trimmed)) return null;
+    const decoded = stripSelector(decodeLocalPath(trimmed));
+    return decoded.length > 1 ? decoded : null;
+  }
+  if (!allowRelative) return null;
+  const decoded = stripSelector(decodeLocalPath(trimmed));
+  return decoded || null;
+}
+
+export interface ExtractedDocumentLink {
+  element: Element;
+  path: string;
+}
+
+/**
+ * Extracts a local document/file path from a clicked DOM target across:
+ * - beautiful-chat MarkdownView links & inline paths (`[data-bcpath]`)
+ * - Paseo native Markdown & genui TimelineTextItem / File (`a[href]`)
+ * - paseo-chat-polish file chips (`[data-cp-file-src]`)
+ *
+ * Returns null for web URLs (`http:`, `https:`, `mailto:`, `paseo:`), hash
+ * anchors, Paseo internal routes (`/h/...`, `/settings`), and non-link clicks.
+ */
+export function extractDocumentPathFromElement(target: Element | null): ExtractedDocumentLink | null {
+  if (!target || typeof target.closest !== "function") return null;
+
+  const marked = target.closest("[data-bcpath]");
+  if (marked) {
+    const raw = marked.getAttribute("data-bcpath")?.trim() ?? "";
+    const decoded = /^file:\/\//i.test(raw) ? normalizeFileUrl(raw) : raw;
+    const cleaned = decoded ? stripSelector(decoded) : "";
+    if (cleaned) return { element: marked, path: cleaned };
+  }
+
+  const link = target.closest("a[href]");
+  const cpChip =
+    target.closest("[data-cp-file-src]") ??
+    (link && typeof link.querySelector === "function" ? link.querySelector("[data-cp-file-src]") : null);
+  const cpSrc = cpChip?.getAttribute("data-cp-file-src")?.trim() ?? "";
+
+  if (link) {
+    const href = link.getAttribute("href") ?? "";
+    const isFileChip = Boolean(cpSrc);
+    const inChat = Boolean(link.closest(CHAT_MESSAGE_CONTAINER));
+    const isContentsLink = (link.getAttribute("style") ?? "").includes("contents");
+    const fromHref = normalizeAnchorHrefToPath(href, isFileChip || inChat || isContentsLink);
+    if (fromHref) return { element: link, path: fromHref };
+    if (cpSrc && !URI_SCHEME.test(cpSrc)) {
+      const cleaned = stripSelector(decodeLocalPath(cpSrc));
+      if (cleaned) return { element: link, path: cleaned };
+    }
+    return null;
+  }
+
+  if (cpChip && cpSrc && !URI_SCHEME.test(cpSrc)) {
+    const cleaned = stripSelector(decodeLocalPath(cpSrc));
+    if (cleaned) return { element: cpChip, path: cleaned };
+  }
+
+  return null;
+}
+
+interface ModClickHostEntry {
+  client: PluginClientContext;
+  serverId: string | null;
+  isLocal: boolean;
+  hide: () => void;
+  showError: (message: string) => void;
+  showOpenDialog: (policy: OpenPathPolicy, context: PathContext) => void;
+  isDialogOpen: () => boolean;
+}
+
+interface ModClickCoordinator {
+  entries: Map<PluginClientContext, ModClickHostEntry>;
+  listener: ((event: MouseEvent) => void) | null;
+}
+
+const MOD_CLICK_GLOBAL_KEY = "__beautifulChatPathModClickV1";
+
+function getModClickCoordinator(): ModClickCoordinator {
+  const g = globalThis as unknown as Record<string, ModClickCoordinator | undefined>;
+  let coordinator = g[MOD_CLICK_GLOBAL_KEY];
+  if (!coordinator) {
+    coordinator = { entries: new Map(), listener: null };
+    g[MOD_CLICK_GLOBAL_KEY] = coordinator;
+  }
+  return coordinator;
+}
+
+/** Tags a connected host's Paseo client as the local desktop daemon for local-first opening. */
+export function markLocalPathHost(paseo: unknown): void {
+  if (!paseo) return;
+  const coordinator = getModClickCoordinator();
+  for (const entry of coordinator.entries.values()) {
+    if (entry.client.paseo === paseo) {
+      entry.isLocal = true;
+    }
+  }
+}
 
 interface MenuOpenRequest {
   path: string;
@@ -25,6 +215,7 @@ interface MenuOpenRequest {
 }
 
 interface PressEventLike {
+  metaKey?: boolean;
   clientX?: number;
   clientY?: number;
   pageX?: number;
@@ -32,6 +223,7 @@ interface PressEventLike {
   target?: unknown;
   currentTarget?: unknown;
   nativeEvent?: {
+    metaKey?: boolean;
     clientX?: number;
     clientY?: number;
     pageX?: number;
@@ -68,6 +260,8 @@ export function openPathLinkMenu(
   if (Platform.OS !== "web" || !activeMenuOpener) return false;
   const press = event as PressEventLike | undefined;
   const native = press?.nativeEvent;
+  // Command+Click and Option+Command+Click are handled by the capture-phase modifier listener.
+  if (press?.metaKey || native?.metaKey) return true;
   const x =
     typeof native?.clientX === "number"
       ? native.clientX
@@ -448,6 +642,190 @@ export function installPathLinkMenu(client: PluginClientContext): () => void {
     hide();
   });
 
+  const coordinator = getModClickCoordinator();
+  const hostEntry: ModClickHostEntry = {
+    client,
+    serverId: null,
+    isLocal: false,
+    hide,
+    showError,
+    showOpenDialog,
+    isDialogOpen: () => dialog.open,
+  };
+  coordinator.entries.set(client, hostEntry);
+
+  void client.paseo?.hosts?.list?.().then((dir) => {
+    const id = dir?.self?.serverId;
+    if (typeof id === "string" && id) hostEntry.serverId = id;
+  }).catch(() => {});
+
+  const pickOwner = (route: RouteHostContext | null): ModClickHostEntry | null => {
+    if (route?.serverId) {
+      for (const entry of coordinator.entries.values()) {
+        if (entry.serverId === route.serverId) return entry;
+      }
+    }
+    for (const entry of coordinator.entries.values()) {
+      if (entry.isLocal) return entry;
+    }
+    return coordinator.entries.values().next().value ?? null;
+  };
+
+  const resolveRelativeCwd = async (
+    owner: ModClickHostEntry,
+    context: PathContext,
+  ): Promise<string> => {
+    if (context.cwd) return context.cwd;
+    if (context.agentId) {
+      try {
+        const snapshot = await owner.client.paseo.agents.ref(context.agentId).refresh();
+        if (snapshot?.agent?.cwd) return snapshot.agent.cwd;
+      } catch {
+        // Fall through to workspace lookup.
+      }
+    }
+    if (context.workspaceId) {
+      try {
+        const wsRef = owner.client.paseo.workspaces.ref(context.workspaceId);
+        if (wsRef.directory) return wsRef.directory;
+        const ws = await wsRef.refresh();
+        if (ws?.workspaceDirectory) return ws.workspaceDirectory;
+      } catch {
+        // Leave cwd empty; server will report an error if still unresolved.
+      }
+    }
+    return "";
+  };
+
+  const dispatchModifierClick = async (
+    mode: ModifierClickAction,
+    extracted: ExtractedDocumentLink,
+  ) => {
+    const surface = extracted.element.closest?.("[data-bcagent]");
+    const route = parseRouteHostContext(
+      typeof window !== "undefined" ? window.location?.pathname ?? "" : "",
+    );
+    const owner = pickOwner(route);
+    if (!owner) return;
+
+    const context: PathContext = {
+      cwd: surface?.getAttribute("data-bccwd") ?? "",
+      agentId: surface?.getAttribute("data-bcagent") || route?.agentId || undefined,
+      workspaceId: surface?.getAttribute("data-bcworkspace") || route?.workspaceId || undefined,
+    };
+
+    let resolvedPath = extracted.path;
+    if (!ABSOLUTE_PATH.test(resolvedPath)) {
+      const cwd = await resolveRelativeCwd(owner, context);
+      if (cwd) {
+        context.cwd = cwd;
+        resolvedPath = joinWithCwd(cwd, resolvedPath);
+      }
+    } else {
+      resolvedPath = normalizeOpenPath(resolvedPath);
+    }
+
+    // Prefer opening on the local desktop machine when viewing a remote host's
+    // session and the same path exists locally (e.g. Nutstore-synced workspace).
+    let executor = owner;
+    let execContext: PathContext = context;
+    let execPath = resolvedPath;
+    let cachedPolicy: OpenPathPolicy | null = null;
+
+    if (ABSOLUTE_PATH.test(resolvedPath)) {
+      let localHost: ModClickHostEntry | null = null;
+      for (const entry of coordinator.entries.values()) {
+        if (entry.isLocal) {
+          localHost = entry;
+          break;
+        }
+      }
+      if (localHost && localHost !== owner) {
+        try {
+          const probe = await localHost.client.rpc(revealPathRpc, {
+            cwd: "",
+            path: resolvedPath,
+            check: true,
+          });
+          if (!probe.error && probe.policy) {
+            executor = localHost;
+            execContext = { cwd: "" };
+            execPath = mode === "reveal" ? resolvedPath : probe.policy.path;
+            cachedPolicy = probe.policy;
+          }
+        } catch {
+          // Local probe failed; fall back to the session's owning host.
+        }
+      }
+    }
+
+    if (mode === "reveal") {
+      try {
+        const result = await executor.client.rpc(revealPathRpc, {
+          ...execContext,
+          path: execPath,
+          open: false,
+        });
+        if (result.error) executor.showError(`Could not show ${execPath}: ${result.error}`);
+      } catch (error: unknown) {
+        executor.showError(`Could not show ${execPath}: ${String(error)}`);
+      }
+      return;
+    }
+
+    // mode === "open": inspect target (resolves symlinks cleanly to realpath),
+    // then open documents directly in default app and prompt only for executables.
+    try {
+      let policy = cachedPolicy;
+      if (!policy) {
+        const checkResult = await executor.client.rpc(revealPathRpc, {
+          ...execContext,
+          path: execPath,
+          check: true,
+        });
+        if (checkResult.error || !checkResult.policy) {
+          executor.showError(`Could not open ${execPath}: ${checkResult.error ?? "Unavailable"}`);
+          return;
+        }
+        policy = checkResult.policy;
+      }
+      if (isExecutableOpenPath(policy.path)) {
+        executor.showOpenDialog(policy, execContext);
+        return;
+      }
+      const openResult = await executor.client.rpc(revealPathRpc, {
+        ...execContext,
+        path: policy.path,
+        open: true,
+        confirmed: true,
+      });
+      if (openResult.error) executor.showError(`Could not open ${policy.path}: ${openResult.error}`);
+    } catch (error: unknown) {
+      executor.showError(`Could not open ${execPath}: ${String(error)}`);
+    }
+  };
+
+  if (!coordinator.listener) {
+    coordinator.listener = (event: MouseEvent) => {
+      const mode = classifyModifierClick(event);
+      if (!mode) return;
+      for (const entry of coordinator.entries.values()) {
+        if (entry.isDialogOpen()) return;
+      }
+      const selection = document.getSelection?.();
+      if (selection && !selection.isCollapsed && selection.toString()) return;
+      const extracted = extractDocumentPathFromElement(asElement(event.target));
+      if (!extracted) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+      for (const entry of coordinator.entries.values()) entry.hide();
+      void dispatchModifierClick(mode, extracted);
+    };
+    document.addEventListener("click", coordinator.listener, true);
+  }
+
   document.addEventListener("contextmenu", onContextMenu, true);
   document.addEventListener("mousedown", onPointerDown, true);
   document.addEventListener("keydown", onKeyDown, true);
@@ -457,6 +835,11 @@ export function installPathLinkMenu(client: PluginClientContext): () => void {
   window.addEventListener("resize", hideMenu);
   return () => {
     disposed = true;
+    coordinator.entries.delete(client);
+    if (coordinator.entries.size === 0 && coordinator.listener) {
+      document.removeEventListener("click", coordinator.listener, true);
+      coordinator.listener = null;
+    }
     if (activeMenuOpener === openForPress) activeMenuOpener = null;
     hide();
     document.removeEventListener("contextmenu", onContextMenu, true);

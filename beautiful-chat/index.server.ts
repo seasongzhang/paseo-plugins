@@ -416,7 +416,7 @@ export default function contribute(server: PluginServerContext) {
 
   server.handle(revealPathRpc, async (input, { paseo }) => {
     const empty = { revealed: null, launch: null, policy: null };
-    const requested = input.open ? input.path : stripSelector(input.path);
+    const requested = stripSelector(input.path);
     if (!requested) return { ...empty, error: "No path" };
 
     try {
@@ -437,8 +437,10 @@ export default function contribute(server: PluginServerContext) {
         const launch = await openWithShell(policy.path);
         return { revealed: policy.path, launch, policy, error: null };
       }
-      await stat(target);
-      const launch = await revealWithShell(target);
+      const entry = await stat(target);
+      const launch = entry.isDirectory()
+        ? await openWithShell(target)
+        : await revealWithShell(target);
       return { ...empty, revealed: target, launch, error: null };
     } catch (error) {
       return {

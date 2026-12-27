@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { View } from "react-native";
+import * as pluginClient from "@getpaseo/plugin/client";
 import { useAgent, usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { useRevealedText } from "@getpaseo/plugin/client/react-native";
 import type { PluginTimelineItemProps } from "@getpaseo/plugin/client";
@@ -12,7 +13,7 @@ import { ReasoningTrace } from "./components/reasoning-trace";
 import { TaskList } from "./components/task-list";
 import { UserMessage } from "./components/user-message";
 import { hostFontEscape } from "./components/host-font-escape";
-import { pathContextProps } from "./components/path-link-menu";
+import { markLocalPathHost, pathContextProps } from "./components/path-link-menu";
 import { promptRowAnchor } from "./components/prompt-anchor";
 import { surfaceProps } from "./components/view-props";
 import { agentSurfaceProps, useSelectionActions } from "./components/selection-actions";
@@ -306,12 +307,27 @@ export interface LiveAssistantPayload {
  * images, its own file-path links — so `assistantMarkdown` exists to hand the
  * turn back when a reply needs any of that.
  */
+const useOptionalIsLocalDaemon: () => boolean =
+  "useIsLocalDaemon" in pluginClient &&
+  typeof (pluginClient as { useIsLocalDaemon?: unknown }).useIsLocalDaemon === "function"
+    ? (pluginClient as unknown as { useIsLocalDaemon: () => boolean }).useIsLocalDaemon
+    : () => false;
+
+function useMarkLocalPathHost(): void {
+  const paseo = usePaseo();
+  const isLocal = useOptionalIsLocalDaemon();
+  useEffect(() => {
+    if (isLocal) markLocalPathHost(paseo);
+  }, [isLocal, paseo]);
+}
+
 export function LiveAssistantRenderer({
   agentId,
   item,
   theme,
   timestamp,
 }: PluginTimelineItemProps<LiveAssistantPayload>) {
+  useMarkLocalPathHost();
   const preferences = useEnhancerPreferences();
   const tokens = useThemeTokens(theme.colors, preferences);
   useSelectionActions(tokens, preferences.selectionActions);
@@ -466,6 +482,7 @@ export function LiveUserMessageRenderer({
   agentId,
   timestamp,
 }: PluginTimelineItemProps<LiveUserMessagePayload>) {
+  useMarkLocalPathHost();
   const preferences = useEnhancerPreferences();
   const tokens = useThemeTokens(theme.colors, preferences);
   useSelectionActions(tokens, preferences.selectionActions);
