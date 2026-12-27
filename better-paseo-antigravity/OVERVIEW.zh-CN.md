@@ -1,6 +1,6 @@
 # Better Paseo Antigravity
 
-Paseo 内置 Antigravity ACP Provider 的稳定性与健壮性增强版。插件同样基于 Paseo 官方 ACP SDK 包装本机已登录的官方 `agy acp`，不堆砌花哨功能、不魔改协议、不碰私有数据库，专注于加固传输层、进程生命周期与状态管理，解决内置 ACP Provider 在长会话中容易出现的各类 Bug。
+面向长会话稳定性的 Paseo Provider，使用官方 Antigravity CLI（agy acp），支持原生 wire steer、限时清理和明确的退出诊断。套餐用量查询（agy -p /usage）默认开启。SSE 静默恢复、Paseo MCP 延迟代理和只读本地活动监控（含 Swarm 看板）均默认关闭。
 
 ## 与内置 Antigravity ACP Provider 的对比
 
@@ -18,7 +18,9 @@ Paseo 内置 Antigravity ACP Provider 的稳定性与健壮性增强版。插件
 
 ## 工作方式
 
-新建 Agent 时选择 Better Paseo Antigravity 即可使用。不会自动迁移由 Paseo 内置 Antigravity Provider 创建的既有会话。模型选择、思考档位、斜杠命令、技能、工具审批与会话恢复均继续基于 Paseo ACP SDK 工作。Full access 模式为可选模式，默认不开启。插件绝不盲目重发原始用户 prompt；仅在静默恢复门禁全部满足时，发送一条独立、可见的防重续接提示。断连、用户 Stop 和错误不会触发自动重试。
+新建 Agent 时选择 Better Paseo Antigravity 即可使用。不会自动迁移由 Paseo 内置 Antigravity Provider 创建的既有会话。模型选择、思考档位、斜杠命令、技能、工具审批与会话恢复均继续基于 Paseo ACP SDK 工作。Full access 模式为可选模式，默认不开启。如果 `agy acp` 异常退出，插件会报告可确认的原因。若会话已保存，请在 Paseo 中手动重新打开，核实已完成的操作后再继续。插件不会重发原始用户 prompt。
+
+可选的 SSE 静默恢复仅在原连接仍然健康且取消已正常完成时，才会发送独立、可见的续接提示。每次静默最多续接一次，每条用户消息的续接次数受配置上限约束（默认 3 次）。断连、用户 Stop 和错误不会触发自动重试。
 
 MCP 调用在名称无歧义时标明服务器和工具；原生 `call_mcp_tool` 包装调用显示实际工具参数，不再误作 shell 卡片。Paseo 0.20.3 及以上会将身份信息传递到时间线和审批，旧版宿主保持原有审批行为。此调整仅影响展示，不改变工具执行或授权策略。
 
@@ -72,7 +74,7 @@ MCP 调用在名称无歧义时标明服务器和工具；原生 `call_mcp_tool`
 
 `local-activity` 默认关闭。开启后，守护进程仅读取本插件自有本地会话及其原生子会话的 `transcript.jsonl` 和 `.system_generated/swarm/`。不写入文件，不禁用或重定向原生子代理。排除经过 wrap 包装的会话和远程会话；持久化回退只使用对应已注册 Provider 的已知目录。
 
-支持的宿主可展示原生子会话、Swarm 看板面板和可选的输入框状态胶囊。看板展示成员、任务及近期消息正文，胶囊与预览共用订阅；ACP 看板工具卡只显示有限的元数据。关闭期间不采集；重新开启后展示当前状态，从日志末尾继续观察新活动，不补发关闭期间的日志。
+支持的宿主可展示原生子会话、Swarm 看板面板和可选的输入框状态胶囊。看板和预览均为只读，不能发消息、分配任务或控制代理。看板展示成员、任务及近期消息正文，胶囊与预览共用订阅；ACP 看板工具卡只显示有限的元数据。关闭期间不采集；重新开启后展示当前状态，从日志末尾继续观察新活动，不补发关闭期间的日志。
 
 ### 原生 wire steer
 
@@ -83,7 +85,11 @@ MCP 调用在名称无歧义时标明服务器和工具；原生 `call_mcp_tool`
 - 系统：macOS、Linux 或 Windows（Windows 上用 Job Object 代替 POSIX 进程组清理）。
 - Paseo：`>=0.17.3`。
 - Antigravity CLI：守护进程所在主机已安装并登录官方 `agy` 1.5.15 及以上版本（建议使用 1.5.16，以获得官方对子代理审批与提问转发的修复）。
-- 插件设置（可选）：按守护进程主机保存于 Settings → Plugins → Better Paseo Antigravity，包含三份独立配置：`usage-quota`（默认开启，在「主机 → 使用情况 → 套餐用量」中按需通过官方 `agy -p /usage --output-format json` 展示配额，可实时关闭）与 `stall-recovery`（SSE 静默自动恢复，默认关闭，开启后可配置静默检测时间 `10–3600` 秒默认 `300` 秒、最大续接重试次数 `0–10` 次默认 `3` 次，`0` 表示仅自动中断不续接）。上述两份配置修改实时生效，无需重载插件。第三份 `mcp-lazy-proxy` 为默认关闭的 MCP 延迟代理及其可编辑直出名单，仅对新建或重新连接的会话生效。
+- 插件设置（可选）：在 Settings → Plugins → Better Paseo Antigravity 中按守护进程主机保存四份独立配置：
+  - `usage-quota`（默认开启）：通过官方 `agy -p /usage --output-format json` 命令在「主机 → 使用情况 → 套餐用量」中展示配额。修改实时生效。
+  - `stall-recovery`（默认关闭）：启用 SSE 静默自动恢复。静默检测时间可设为 `10–3600` 秒（默认 `300` 秒），最大续接重试次数可设为 `0–10` 次（默认 `3` 次，`0` 表示仅自动中断不续接）。修改实时生效。
+  - `local-activity`（默认关闭）：以只读方式监控本地 Swarm 与子代理活动。修改实时生效。
+  - `mcp-lazy-proxy`（默认关闭）：配置 MCP 延迟代理及其直出工具名单。修改仅对新建或重新连接的会话生效。
 
 Provider 状态检查会在共享的约 95 秒冷启动预算内校验 `agy` CLI 版本并完成 ACP 握手，遇到已知登录失败时会返回诊断信息且不输出授权 URL。账号资格与模型权限仍在实际打开会话时校验。
 
@@ -123,7 +129,7 @@ Google 于 2026 年 12 月 1 日更新 Antigravity 服务条款，明确允许�
 
 不要设置 `extends`，插件会忽略带有该字段或 `enabled: false` 的条目。`extends: "acp"` 会改走通用 ACP，无法使用本插件的加固。`command` 完整替换启动命令，`env` 提供账号或包装器配置。保存后依次执行 `paseo reload` 和 `paseo plugin reload better-paseo-antigravity`（使用实际安装 ID）。增删或改名都需要重载插件；改名会产生新的 Provider 身份。请先结束进行中的会话。
 
-自定义 Provider 复用主 Provider 的稳定性加固，共享同一套宿主级 `stall-recovery`、`mcp-lazy-proxy` 和 `usage-quota` 设置，不增加设置页面。目录缓存按 Provider ID 隔离；未知包装器仍采用逐目标发现。分身 ID 本身不隔离登录态，独立账号需由包装器／环境配置实现。包装器与代理可接触会话数据和启动环境，只应使用可信实现。
+自定义 Provider 复用主 Provider 的稳定性加固，共享同一套宿主级 `stall-recovery`、`mcp-lazy-proxy`、`usage-quota` 和 `local-activity` 设置，不增加设置页面。目录缓存按 Provider ID 隔离；未知包装器仍采用逐目标发现。分身 ID 本身不隔离登录态，独立账号需由包装器／环境配置实现。包装器与代理可接触会话数据和启动环境，只应使用可信实现。
 
 包装器须保留官方 CLI 契约：启动参数包含 `acp`；版本探测会将 `acp` 及后续参数替换为 `--version`，须报告底层 `agy >=1.5.15` 的版本；套餐用量查询则替换为 `-p /usage --output-format json`。两者均保留 `acp` 之前的前缀参数，ACP 标准输出不得混入日志。每个 Provider 都有自己的用量源和启动配置缓存。全局发现只查询主 Provider；自定义 Provider 在 Paseo 提供会话启动信息时查询，缺少信息时不回退到默认账号。同一登录态在不同 Provider 下可能分别显示和查询。自定义 ACP 数据目录防护对每个入口都生效。若包装器不支持用量查询，可用共享开关关闭全部入口的查询。
 

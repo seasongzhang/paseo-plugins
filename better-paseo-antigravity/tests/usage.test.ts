@@ -630,6 +630,36 @@ for (const value of [
   });
 }
 
+test("out-of-range remaining fractions clamp per bucket without changing disabled usage", async () => {
+  const buckets = [
+    { id: "over", name: "Over", remaining_fraction: 1.0015 },
+    { id: "high", name: "High", remaining_fraction: 1.2 },
+    { id: "under", name: "Under", remaining_fraction: -0.0015 },
+    { id: "off", name: "Disabled", remaining_fraction: 1.2, disabled: true },
+    { id: "normal", name: "Normal", remaining_fraction: 0.75 },
+  ];
+  const groups = [{ name: "Gemini models", buckets }];
+  const result = await fetchCode(output({ status: "SUCCESS", command: { name: "usage", data: { groups } } }, 0));
+  assert.equal(result.status, "available");
+  assert.deepEqual(result.windows.map(w => [w.id, w.usedPct, w.tone]), [
+    ["over", 0, "ok"],
+    ["high", 0, "ok"],
+    ["under", 100, "danger"],
+    ["off", null, "default"],
+    ["normal", 25, "ok"],
+  ]);
+});
+
+test("non-numeric remaining fractions still reject the usage response", async () => {
+  const groups = [{ name: "Gemini models", buckets: [
+    { id: "bad", name: privateDetail, remaining_fraction: "0.75" },
+  ] }];
+  await rejectsSafely(
+    fetchCode(output({ status: "SUCCESS", command: { name: "usage", data: { groups } } }, 0)),
+    /^Antigravity usage returned invalid data\.$/,
+  );
+});
+
 test("model-only buckets coexist with weekly and disabled periods without inventing labels", async () => {
   const groups = [
     { name: "Gemini models", buckets: [
@@ -693,6 +723,18 @@ test("usage slots receive only their own locator; session overrides do not mutat
   assert.equal(launch.env.ANTIGRAVITY_HOME, "work-home");
   const reports = await Promise.all(slots.map((s, i) => s.fetch(accounts[i].input)));
   assert.deepEqual(reports.map(r => r.status === "available" && r.windows[0].usedPct), [25, 75]);
+});
+
+test("usage account identity skips empty homes and falls back to USERPROFILE before homedir", async () => {
+  const source = new Usage().registration();
+  const key = async (env: Record<string, string>) =>
+    (await source.discover({ kind: "global", launch: launchCode("", env) }))[0].key;
+  const profile = await key({ USERPROFILE: "/fixture/profile" });
+  assert.equal(profile, await key({ HOME: "/fixture/profile", USERPROFILE: "/other" }));
+  assert.equal(profile, await key({ ANTIGRAVITY_HOME: "", HOME: "  ", USERPROFILE: " /fixture/profile " }));
+  assert.equal(profile, await key({ ANTIGRAVITY_HOME: " /fixture/profile/.gemini/antigravity-cli ", HOME: "/other" }));
+  assert.notEqual(profile, await key({ USERPROFILE: "/fixture/other" }));
+  assert.equal(await key({ ANTIGRAVITY_HOME: " ", HOME: "", USERPROFILE: "" }), await key({}));
 });
 
 test("session usage merges environment for both query and account identity", async () => {

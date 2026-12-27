@@ -147,8 +147,8 @@ function resetTime(value: string | null | undefined): string | null {
 function accountKey(env: ProviderLaunch["env"]): string {
   return hashAccountKey(
     path.resolve(
-      env.ANTIGRAVITY_HOME ??
-        path.join(env.HOME ?? homedir(), ".gemini", "antigravity-cli"),
+      env.ANTIGRAVITY_HOME?.trim() ||
+        path.join(env.HOME?.trim() || env.USERPROFILE?.trim() || homedir(), ".gemini", "antigravity-cli"),
     ),
   );
 }
@@ -595,11 +595,8 @@ export class Usage {
           const groupLabel = formatGroupLabel(group.name);
           return group.buckets.flatMap((bucket) => {
             if (!bucket.disabled && bucket.remaining_fraction == null) return [];
-            // agy can report slightly above 1 (e.g. 1.0009 on a fresh 100% quota window).
-            // Clamp instead of rejecting the whole payload as invalid data.
-            const remaining =
-              bucket.remaining_fraction == null ? null : Math.min(1, Math.max(0, bucket.remaining_fraction));
-            const used = bucket.disabled || remaining == null ? null : (1 - remaining) * 100;
+            const remaining = Math.min(1, Math.max(0, bucket.remaining_fraction!));
+            const used = bucket.disabled ? null : (1 - remaining) * 100;
             const report = windowFromUsedPct({
               id: bucket.id,
               label: [

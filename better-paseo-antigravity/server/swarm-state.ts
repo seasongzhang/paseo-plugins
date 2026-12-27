@@ -16,6 +16,7 @@ import {
   clippedText,
   decodeTranscriptArgs,
   defaultTranscriptPath,
+  ERROR_NOTICE_RE,
   extractSystemMessageBody,
   genericToolStatus,
   IDLE_NOTICE_RE,
@@ -143,7 +144,39 @@ interface ReadOptions {
   signal?: AbortSignal;
   isEnabled?: () => boolean;
   strict?: boolean;
-  cache?: BoardCache;
+  cache?: SwarmStateCache;
+}
+
+interface FileStamp {
+  path: string;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  ino: number;
+}
+
+function toStamp(
+  filePath: string,
+  info: { size: number; mtimeMs: number; ctimeMs: number; ino: number },
+): FileStamp {
+  return {
+    path: filePath,
+    size: info.size,
+    mtimeMs: info.mtimeMs,
+    ctimeMs: info.ctimeMs,
+    ino: info.ino,
+  };
+}
+
+function sameStamp(cached: FileStamp | undefined, stamp: FileStamp): boolean {
+  return (
+    cached !== undefined &&
+    cached.path === stamp.path &&
+    cached.size === stamp.size &&
+    cached.mtimeMs === stamp.mtimeMs &&
+    cached.ctimeMs === stamp.ctimeMs &&
+    cached.ino === stamp.ino
+  );
 }
 
 function checkActive(options: ReadOptions) {
@@ -181,8 +214,8 @@ async function visitJsonlLines(
   file: ActivityFile,
   onLine: (line: string) => void,
   options: ReadOptions,
-  shouldRead?: (mtimeMs: number, size: number) => boolean,
-): Promise<number | null> {
+  shouldRead?: (stamp: FileStamp) => boolean,
+): Promise<FileStamp | null> {
   let handle;
   try {
     checkActive(options);
@@ -190,7 +223,8 @@ async function visitJsonlLines(
     handle = opened.handle;
     checkActive(options);
     const info = opened.info;
-    if (shouldRead && !shouldRead(info.mtimeMs, info.size)) return info.mtimeMs;
+    const stamp = toStamp(file.filePath, info);
+    if (shouldRead && !shouldRead(stamp)) return stamp;
     let offset = Math.max(0, info.size - MAX_JSONL_BYTES);
     const lines = new JsonlLines(offset > 0);
     while (offset < info.size) {
@@ -202,7 +236,7 @@ async function visitJsonlLines(
       lines.push(buffer.subarray(0, bytesRead), onLine);
     }
     lines.flush(onLine);
-    return info.mtimeMs;
+    return stamp;
   } catch (error) {
     handleReadError(error, options);
     return null;
@@ -295,19 +329,26 @@ interface BoardResult {
   mtimeMs: number | null;
 }
 
-// One entry per subscription. Cache only the bounded, sanitized result.
-interface BoardCache {
-  entry?: { path: string; size: number; result: BoardResult };
+interface CachedTranscriptScan {
+  entries: SwarmSubagentSummary[];
+  childLogs: Array<[string, ActivityFile]>;
+  receivedReply: string[];
+}
+
+// Per-subscription cache. Stores only bounded, sanitized results.
+export interface SwarmStateCache {
+  entry?: FileStamp & { result: BoardResult };
+  transcript?: FileStamp & CachedTranscriptScan;
+  children?: Map<string, FileStamp & { settled: boolean }>;
 }
 
 async function readBoardPosts(file: ActivityFile, options: ReadOptions): Promise<BoardResult> {
-  const boardPath = file.filePath;
   let size = 0;
   let cached: BoardResult | undefined;
   const board: SwarmBoardPost[] = [];
   let totalBoardCount = 0;
 
-  const mtimeMs = await visitJsonlLines(file, (line) => {
+  const meta = await visitJsonlLines(file, (line) => {
     let parsedJson: unknown;
     try {
       parsedJson = JSON.parse(line);
@@ -328,25 +369,25 @@ async function readBoardPosts(file: ActivityFile, options: ReadOptions): Promise
     if (board.length > MAX_BOARD_POSTS) {
       board.shift();
     }
-  }, options, (mtime, bytes) => {
-    size = bytes;
+  }, options, (stamp) => {
+    size = stamp.size;
     const entry = options.cache?.entry;
-    if (entry?.path === boardPath && entry.size === bytes && entry.result.mtimeMs === mtime) {
-      cached = entry.result;
+    if (sameStamp(entry, stamp)) {
+      cached = entry!.result;
       return false;
     }
     return true;
   });
   checkActive(options);
   if (cached) return cached;
-  const result = {
+  const result: BoardResult = {
     board,
     totalBoardCount,
     boardTruncated: size > MAX_JSONL_BYTES || totalBoardCount > MAX_BOARD_POSTS,
-    mtimeMs,
+    mtimeMs: meta?.mtimeMs ?? null,
   };
   if (options.cache) {
-    options.cache.entry = mtimeMs === null ? undefined : { path: boardPath, size, result };
+    options.cache.entry = meta ? { ...meta, result } : undefined;
   }
   return result;
 }
@@ -359,37 +400,57 @@ interface PendingRootCall {
 async function readChildTranscriptSettlement(
   transcriptPath: ActivityFile,
   options: ReadOptions,
+  childId: string,
 ): Promise<{ settled: boolean; mtimeMs: number | null }> {
+  let cachedSettled: boolean | undefined;
   let sawPlanner = false;
   let lastPlannerHadToolCalls = false;
   let lastPlannerStatus: string | undefined;
   let pendingCalls = 0;
 
-  const mtimeMs = await visitJsonlLines(transcriptPath, (line) => {
+  const meta = await visitJsonlLines(transcriptPath, (line) => {
     const step = parseRawStep(line);
     if (!step) return;
     if (step.type === "PLANNER_RESPONSE") {
       sawPlanner = true;
-      const calls = parseRawToolCalls(step);
+      lastPlannerStatus = typeof step.status === "string" ? step.status : undefined;
+      const calls =
+        lastPlannerStatus === "ERROR" || lastPlannerStatus === "CANCELED"
+          ? []
+          : parseRawToolCalls(step);
       lastPlannerHadToolCalls = calls.length > 0;
       pendingCalls = calls.length;
-      lastPlannerStatus = typeof step.status === "string" ? step.status : undefined;
       return;
     }
     if (step.type === "GENERIC" && pendingCalls > 0) {
       pendingCalls -= 1;
     }
-  }, options);
+  }, options, (stamp) => {
+    const entry = options.cache?.children?.get(childId);
+    if (sameStamp(entry, stamp)) {
+      cachedSettled = entry!.settled;
+      return false;
+    }
+    return true;
+  });
+  checkActive(options);
 
-  if (mtimeMs === null) {
+  if (meta === null) {
+    options.cache?.children?.delete(childId);
     return { settled: true, mtimeMs: null };
+  }
+  if (cachedSettled !== undefined) {
+    return { settled: cachedSettled, mtimeMs: meta.mtimeMs };
   }
   const settled =
     pendingCalls === 0 &&
-    ((sawPlanner && !lastPlannerHadToolCalls) ||
-      lastPlannerStatus === "ERROR" ||
+    ((sawPlanner && !lastPlannerHadToolCalls && lastPlannerStatus !== "ERROR") ||
       lastPlannerStatus === "CANCELED");
-  return { settled, mtimeMs };
+  if (options.cache) {
+    options.cache.children ??= new Map();
+    options.cache.children.set(childId, { ...meta, settled });
+  }
+  return { settled, mtimeMs: meta.mtimeMs };
 }
 
 async function readTranscriptSubagents(
@@ -399,16 +460,19 @@ async function readTranscriptSubagents(
   options: ReadOptions,
 ): Promise<{ subagents: SwarmSubagentSummary[]; mtimeMs: number | null }> {
   const transcriptPath = transcript(appDataDir, nativeSessionId);
+  let cachedScan: CachedTranscriptScan | undefined;
   const byId = new Map<string, SwarmSubagentSummary>();
   const childLogs = new Map<string, ActivityFile>();
   const pending: PendingRootCall[] = [];
   const receivedReply = new Set<string>();
 
-  const mtimeMs = await visitJsonlLines(transcriptPath, (line) => {
+  const meta = await visitJsonlLines(transcriptPath, (line) => {
     const step = parseRawStep(line);
     if (!step) return;
     if (step.type === "PLANNER_RESPONSE") {
       pending.length = 0;
+      const stepStatus = typeof step.status === "string" ? step.status : undefined;
+      if (stepStatus === "ERROR" || stepStatus === "CANCELED") return;
       for (const call of parseRawToolCalls(step)) {
         const name = typeof call.name === "string" ? call.name : "tool";
         pending.push({ name, args: decodeTranscriptArgs(call.args) });
@@ -419,9 +483,9 @@ async function readTranscriptSubagents(
       const sender = SENDER_RE.exec(step.content)?.[1];
       if (!sender) return;
       if (sender === "system") {
-        const idleMatch = IDLE_NOTICE_RE.exec(extractSystemMessageBody(step.content));
-        if (!idleMatch) return;
-        const id = idleMatch[1]!;
+        const body = extractSystemMessageBody(step.content);
+        const id = IDLE_NOTICE_RE.exec(body)?.[1] ?? ERROR_NOTICE_RE.exec(body)?.[1];
+        if (!id) return;
         const target = byId.get(id);
         if (target && target.status !== "closed") target.status = "idle";
         receivedReply.delete(id);
@@ -441,7 +505,6 @@ async function readTranscriptSubagents(
     if (call.name === "invoke_subagent" && rawContent.includes(SUBAGENT_CREATED_MARKER)) {
       const created = parseCreatedSubagent(rawContent);
       if (!created || created.conversationId === nativeSessionId) return;
-      if (excludedIds.has(created.conversationId)) return;
       const sessionId = created.conversationId;
       const filePath = resolveChildTranscriptPath(appDataDir, sessionId, created.logAbsoluteUri);
       if (!filePath) return;
@@ -485,20 +548,60 @@ async function readTranscriptSubagents(
       const target = byId.get(recipient);
       if (target && target.status === "idle") target.status = "running";
     }
-  }, options);
+  }, options, (stamp) => {
+    const entry = options.cache?.transcript;
+    if (sameStamp(entry, stamp)) {
+      cachedScan = entry;
+      return false;
+    }
+    return true;
+  });
+  checkActive(options);
 
-  let maxMtimeMs = mtimeMs;
-  for (const id of receivedReply) {
-    const target = byId.get(id);
+  if (meta === null) {
+    if (options.cache) {
+      options.cache.transcript = undefined;
+      options.cache.children?.clear();
+    }
+    return { subagents: [], mtimeMs: null };
+  }
+
+  const scan: CachedTranscriptScan = cachedScan ?? {
+    entries: [...byId.values()],
+    childLogs: [...childLogs.entries()],
+    receivedReply: [...receivedReply],
+  };
+  if (options.cache && !cachedScan) {
+    options.cache.transcript = { ...meta, ...scan };
+  }
+
+  // Filter and clone after cache lookup so member-list changes take effect without
+  // re-parsing the root transcript and cached entries are never mutated.
+  const filteredById = new Map<string, SwarmSubagentSummary>();
+  for (const entry of scan.entries) {
+    if (excludedIds.has(entry.conversationId)) continue;
+    filteredById.set(entry.conversationId, { ...entry });
+  }
+  const childLogMap = new Map(scan.childLogs);
+  const replySet = new Set(scan.receivedReply);
+  if (options.cache?.children) {
+    for (const id of options.cache.children.keys()) {
+      if (!replySet.has(id)) options.cache.children.delete(id);
+    }
+  }
+
+  let maxMtimeMs: number | null = meta.mtimeMs;
+  for (const id of replySet) {
+    const target = filteredById.get(id);
     if (!target || target.status !== "running") continue;
-    const childResult = await readChildTranscriptSettlement(childLogs.get(id)!, options);
+    const childResult = await readChildTranscriptSettlement(childLogMap.get(id)!, options, id);
     if (childResult.settled) target.status = "idle";
-    if (maxMtimeMs !== null && childResult.mtimeMs !== null) {
+    if (childResult.mtimeMs !== null) {
       maxMtimeMs = Math.max(maxMtimeMs, childResult.mtimeMs);
     }
   }
 
-  return { subagents: [...byId.values()], mtimeMs: maxMtimeMs };
+  return { subagents: [...filteredById.values()], mtimeMs: maxMtimeMs };
 }
 
 export async function readSwarmBoardState(
