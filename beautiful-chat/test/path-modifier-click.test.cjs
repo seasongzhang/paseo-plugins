@@ -569,3 +569,69 @@ test("Multi-host registers a single capture listener and opens synced files on l
   c2();
   assert.equal(doc.clickListenerCount(), 0, "removed when last host unmounts");
 });
+
+test("markHostConnectionType identifies directSocket local host even before hosts.list resolves", async () => {
+  const { doc, win } = createFakeDom("/h/srv_remote/agent/agent_remote");
+  const mod = loadPathLinkMenu({ document: doc, window: win, Element: FakeElement });
+
+  let resolveLocalHosts;
+  const remoteCalls = [];
+  const localCalls = [];
+
+  const remoteClient = {
+    paseo: {
+      hosts: { list: async () => ({ self: { serverId: "srv_remote" } }) },
+      agents: { ref: () => ({ refresh: async () => null }) },
+      workspaces: { ref: () => ({ directory: null, refresh: async () => null }) },
+    },
+    rpc: async (_contract, input) => {
+      remoteCalls.push(input);
+      return { revealed: input.path, launch: "completed", policy: { path: input.path, risky: false, outsideWorkingFolder: false }, error: null };
+    },
+  };
+
+  const localClient = {
+    paseo: {
+      hosts: { list: () => new Promise((r) => { resolveLocalHosts = () => r({ self: { serverId: "srv_local" } }); }) },
+      agents: { ref: () => ({ refresh: async () => null }) },
+      workspaces: { ref: () => ({ directory: null, refresh: async () => null }) },
+    },
+    rpc: async (_contract, input) => {
+      localCalls.push(input);
+      if (input.check) {
+        return { revealed: null, launch: null, policy: { path: input.path, risky: false, outsideWorkingFolder: null }, error: null };
+      }
+      return { revealed: input.path, launch: "completed", policy: null, error: null };
+    },
+  };
+
+  const c1 = mod.installPathLinkMenu(remoteClient);
+  const c2 = mod.installPathLinkMenu(localClient);
+
+  // Connection types reported BEFORE localClient.hosts.list() resolves!
+  mod.markHostConnectionType("srv_local", "directSocket");
+  mod.markHostConnectionType("srv_remote", "relay");
+  resolveLocalHosts();
+  await flush();
+
+  const reply = new FakeElement("div", { "data-testid": "assistant-message" });
+  const link = new FakeElement("a", { href: "file:///workspace/demo/report.html" }, reply);
+  doc.dispatchClick({
+    button: 0,
+    metaKey: true,
+    altKey: false,
+    target: link,
+    preventDefault: () => {},
+    stopPropagation: () => {},
+    stopImmediatePropagation: () => {},
+  });
+  await flush();
+
+  assert.equal(remoteCalls.length, 0);
+  assert.equal(localCalls.length, 2);
+  assert.equal(localCalls[1].open, true);
+  assert.equal(localCalls[1].path, "/workspace/demo/report.html");
+
+  c1();
+  c2();
+});

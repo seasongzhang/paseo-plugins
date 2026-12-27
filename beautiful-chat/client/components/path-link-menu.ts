@@ -216,6 +216,7 @@ interface ModClickHostEntry {
 
 interface ModClickCoordinator {
   entries: Map<PluginClientContext, ModClickHostEntry>;
+  localityByServerId: Map<string, boolean>;
   listener: ((event: MouseEvent) => void) | null;
   onEvent: ((event: MouseEvent) => void) | null;
 }
@@ -226,8 +227,15 @@ function getModClickCoordinator(): ModClickCoordinator {
   const g = globalThis as unknown as Record<string, ModClickCoordinator | undefined>;
   let coordinator = g[MOD_CLICK_GLOBAL_KEY];
   if (!coordinator) {
-    coordinator = { entries: new Map(), listener: null, onEvent: null };
+    coordinator = {
+      entries: new Map(),
+      localityByServerId: new Map(),
+      listener: null,
+      onEvent: null,
+    };
     g[MOD_CLICK_GLOBAL_KEY] = coordinator;
+  } else if (!coordinator.localityByServerId) {
+    coordinator.localityByServerId = new Map();
   }
   return coordinator;
 }
@@ -238,6 +246,32 @@ export function markLocalPathHost(paseo: unknown, isLocal = true): void {
   const coordinator = getModClickCoordinator();
   for (const entry of coordinator.entries.values()) {
     if (entry.client.paseo === paseo) {
+      entry.isLocal = isLocal;
+      if (entry.serverId) coordinator.localityByServerId.set(entry.serverId, isLocal);
+    }
+  }
+}
+
+const LOCAL_CONNECTION_TYPES = new Set(["directSocket", "directPipe", "local", "localIpc", "local_ipc"]);
+const REMOTE_CONNECTION_TYPES = new Set(["relay", "remoteSsh", "routed"]);
+
+/**
+ * Infers host locality from Paseo's `useHosts()` `activeConnection.type`.
+ * Race-safe: caches by `serverId` even if `hosts.list()` has not resolved yet.
+ */
+export function markHostConnectionType(
+  serverId: string | null | undefined,
+  connectionType: string | null | undefined,
+): void {
+  if (!serverId || !connectionType) return;
+  let isLocal: boolean | null = null;
+  if (LOCAL_CONNECTION_TYPES.has(connectionType)) isLocal = true;
+  else if (REMOTE_CONNECTION_TYPES.has(connectionType)) isLocal = false;
+  if (isLocal === null) return;
+  const coordinator = getModClickCoordinator();
+  coordinator.localityByServerId.set(serverId, isLocal);
+  for (const entry of coordinator.entries.values()) {
+    if (entry.serverId === serverId && entry.isLocal !== true) {
       entry.isLocal = isLocal;
     }
   }
@@ -693,7 +727,13 @@ export function installPathLinkMenu(client: PluginClientContext): () => void {
 
   void client.paseo?.hosts?.list?.().then((dir) => {
     const id = dir?.self?.serverId;
-    if (typeof id === "string" && id) hostEntry.serverId = id;
+    if (typeof id === "string" && id) {
+      hostEntry.serverId = id;
+      const known = coordinator.localityByServerId.get(id);
+      if (known !== undefined && hostEntry.isLocal === null) {
+        hostEntry.isLocal = known;
+      }
+    }
   }).catch(() => {});
 
   const pickOwner = (route: RouteHostContext | null): ModClickHostEntry | null => {

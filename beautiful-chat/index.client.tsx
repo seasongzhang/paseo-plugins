@@ -1,4 +1,6 @@
-import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { useEffect } from "react";
+import * as pluginClient from "@getpaseo/plugin/client";
+import { usePaseo, type PluginClientContext } from "@getpaseo/plugin/client";
 import { z } from "zod";
 import { BeautifulChatSettingsPage } from "./client/settings-page";
 import { embedFonts } from "./client/components/embed-fonts";
@@ -7,7 +9,11 @@ import { installShimmer } from "./client/components/shimmer";
 import { installPointerGlow } from "./client/components/glow";
 import { installHostNoticeStyle } from "./client/components/host-notice";
 import { installChatFind } from "./client/components/chat-find";
-import { installPathLinkMenu } from "./client/components/path-link-menu";
+import {
+  installPathLinkMenu,
+  markHostConnectionType,
+  markLocalPathHost,
+} from "./client/components/path-link-menu";
 import { installSelectionActions } from "./client/components/selection-actions";
 import { installWorkspaceFileClient } from "./client/components/workspace-file-open";
 import { extractPromptImages } from "./client/prompt-images";
@@ -50,6 +56,42 @@ function toJsonValue(value: unknown): JsonValue {
   return value as JsonValue;
 }
 
+type ObservedHost = {
+  readonly serverId?: string;
+  readonly activeConnection?: { readonly type?: string } | null;
+};
+
+const useOptionalIsLocalDaemon: () => boolean | null =
+  "useIsLocalDaemon" in pluginClient &&
+  typeof (pluginClient as { useIsLocalDaemon?: unknown }).useIsLocalDaemon === "function"
+    ? (pluginClient as unknown as { useIsLocalDaemon: () => boolean }).useIsLocalDaemon
+    : () => null;
+
+const useOptionalHosts: () => readonly ObservedHost[] =
+  "useHosts" in pluginClient &&
+  typeof (pluginClient as { useHosts?: unknown }).useHosts === "function"
+    ? (pluginClient as unknown as { useHosts: () => readonly ObservedHost[] }).useHosts
+    : () => [];
+
+/**
+ * Invisible composer observer (returns null) that reports host locality even in
+ * chats whose messages are rendered by genui or Paseo's native markdown.
+ */
+function PathHostLocalityObserver() {
+  const paseo = usePaseo();
+  const isLocal = useOptionalIsLocalDaemon();
+  const hosts = useOptionalHosts();
+  useEffect(() => {
+    if (isLocal !== null) markLocalPathHost(paseo, isLocal);
+  }, [isLocal, paseo]);
+  useEffect(() => {
+    for (const host of hosts) {
+      markHostConnectionType(host.serverId, host.activeConnection?.type);
+    }
+  }, [hosts]);
+  return null;
+}
+
 export default function contribute(client: PluginClientContext) {
   // Preferences live on the host, so iOS and Android keep them too.
   void initializeEnhancerPreferences((contract, input) => client.rpc(contract, input));
@@ -64,6 +106,13 @@ export default function contribute(client: PluginClientContext) {
   const removeChatFind = installChatFind();
   // Add copy, open, and reveal actions to path targets.
   const removePathLinkMenu = installPathLinkMenu(client);
+  const removeHostLocalityObserver =
+    typeof client.addComposerItem === "function"
+      ? client.addComposerItem({
+          id: "path-host-locality",
+          Component: PathHostLocalityObserver,
+        })
+      : () => {};
   // Let "Add to chat" target the owning agent's composer via Paseo's SDK.
   const removeSelectionActions = installSelectionActions(client);
   // Let file clicks open in Paseo's in-app file viewer on Paseo >=0.19.
@@ -427,6 +476,7 @@ export default function contribute(client: PluginClientContext) {
     removeGlow();
     removeNoticeStyle();
     removeChatFind();
+    removeHostLocalityObserver();
     removePathLinkMenu();
     removeSelectionActions();
     removeWorkspaceFileClient();
