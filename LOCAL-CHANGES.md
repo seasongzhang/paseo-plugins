@@ -14,7 +14,7 @@
 
 - **按主机提供时间线嵌入组件（2026-12-25）**。按主机目录返回的本机 ID 注册各自绑定 RPC 的 Fence。图表插件订阅注册变化，支持后加载及热重载。保持 Tasks 原有接口。
 
-- 2026-12-23 流程图。Diagram 支持 routes 命名路径，按空格分隔的完整节点序列高亮，回流时重复列出节点。修复紧凑虚线条件、方向箭头、条件文字避让和跨层连线占宽，回流走独立橙色通道。合并上游后核对 shared/diagram/routes.test.ts 及手机点选。旧 app 围栏的独立 JS 不受影响。
+- **流程图路线高亮与回流标记（2026-12-23；2026-12-27 合并上游 v0.4.1 收敛）**：`Diagram` 支持 `routes` 命名路径（按空格分隔的完整节点序列高亮，回流时重复列出节点），并在 `flowchart.ts` 保留紧凑虚线条件语法（`-.文字.->`）；`layout.ts` 在合并上游 v0.4.1 后采用上游的 CJK 宽度测算、三遍分层绘制（线/箭头/标签）、`separateLabels` 与 `PopOut` 缩放弹窗，仅保留最小 `returnEdge` 标记供 `diagram.tsx` 用橙色（`#d97706`）区分回流边与高亮路径。测试：`shared/diagram/routes.test.ts` 与上游 `layout.test.ts` 同过（vitest 43 文件 364 passed）。
 - **向 better-paseo 任务详情提供围栏嵌入桥（2026-12-23）**：better-paseo 的 Tasks 详情「最后回复消息」用自己的 MarkdownView 渲染原文，```ui/```app 围栏显示成源码。genui 新增 `client/embed-registry.ts`（在 `globalThis.__paseo_genui_fence_embed_v1` 发布 `{ apiVersion: 1, Fence }`，清理时仅在仍指向自己时删除）、`client/embed.tsx`（`createGenUiFenceEmbed(client, playAudio)`，复用 `SpecBlockView` / `AppBlockView`，绑定 genui 自己的 `client.rpc`）、`client/rpc-bridge.ts`（`useGenUiRpc`：嵌在别的插件 surface 时用 `GenUiRpcContext` 里的 genui RPC，否则走 SDK `useRpc`；`client/loaders.ts` 17 处换用）；`index.client.tsx` 在 contribute 时发布并在 cleanup 撤回。测试：新增 `client/embed-registry.test.ts`，vitest 19 文件 158 passed，`tsc --noEmit` 通过。
 
 - **下一步动作按钮改浅蓝（2026-12-22）**：用户反馈 `FollowUps` 等「点选决定下一步动作」按钮灰底（`surface2`）不够突出。新增 `client/components/choice-colors.ts`（`choiceColors(theme)`，按 `surface0` 亮度区分亮/暗主题：亮色背景 `#dbeafe`、边框 `#93c5fd`、文字 `#1e40af`；暗色 `#bfdbfe` / `#60a5fa` / `#172554`）；`FollowUps` 药丸、`Button` 默认（secondary）变体、`Other…` 自由输入按钮统一应用；`primary` / `destructive` 不变。测试：新增 `client/components/choice-colors.test.ts`；vitest 17 文件 148 passed，`tsc --noEmit` 通过。
@@ -42,7 +42,7 @@
 ## better-paseo-antigravity
 
 - **纳入（2026-12-25）**：上游 `robbin/paseo-antigravity` v0.15.0（`df25923c`）作为第 6 个 fork 纳入本仓库。
-- **用量数据 `remaining_fraction` 超界导致 invalid data（2026-12-25）**：`agy -p /usage --output-format json` 在 100% 额度窗口会返回略大于 1 的 `remaining_fraction`（实测 `gemini-weekly: 1.0009487867355347`）；原 zod schema `z.number().min(0).max(1)` 拒绝整个 payload，用量面板报 `Antigravity usage returned invalid data.`。修复：schema 放宽为 `z.number().nullish()`，计算 `used` 前将 `remaining_fraction` 夹到 `[0, 1]`（>1 视为 0% 已用，<0 视为 100% 已用）。测试：`tests/usage.test.ts` 新增夹取用例；`node --import tsx ... --test tests/usage.test.ts` 87 passed；`pnpm typecheck` 通过。
+- **2026-12-27 合并上游 v0.18.0 + `#36`（`02eedfb2`）**：上游 `#36` 已正式修复 `remaining_fraction` 超界（`[0, 1]` 夹取）问题，本地补丁已退役移除，当前代码与上游 `02eedfb2` 完全一致（保留为目录源 fork 便于统一版本管理与双机自动同步）。
 
 ## beautiful-chat
 
