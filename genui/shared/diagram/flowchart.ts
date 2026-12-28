@@ -58,14 +58,98 @@ const OPENERS: { open: string; close: string; shape: NodeShape }[] = [
 ];
 
 /**
+ * Splits flowchart source into logical statements on newlines outside double
+ * quotes, preserving multi-line quoted node labels (`A["line 1\nline 2"]`) and
+ * stripping `%%` comments only outside double quotes.
+ */
+export function splitFlowchartStatements(source: string): string[] {
+  const statements: string[] = [];
+  let buf = "";
+  let inDoubleQuote = false;
+  let escaped = false;
+
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i];
+    if (ch === "\r") continue;
+
+    if (inDoubleQuote) {
+      buf += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inDoubleQuote = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inDoubleQuote = true;
+      buf += ch;
+      continue;
+    }
+
+    if (ch === "%" && source[i + 1] === "%") {
+      while (i + 1 < source.length && source[i + 1] !== "\n") i += 1;
+      continue;
+    }
+
+    if (ch === "\n") {
+      statements.push(buf);
+      buf = "";
+      continue;
+    }
+
+    buf += ch;
+  }
+
+  if (buf.length > 0) statements.push(buf);
+  return statements;
+}
+
+function mapOutsideDoubleQuotes(input: string, transform: (segment: string) => string): string {
+  let out = "";
+  let segment = "";
+  let inDoubleQuote = false;
+  let escaped = false;
+
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (inDoubleQuote) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inDoubleQuote = false;
+      continue;
+    }
+    if (ch === '"') {
+      if (segment.length > 0) {
+        out += transform(segment);
+        segment = "";
+      }
+      inDoubleQuote = true;
+      out += ch;
+      continue;
+    }
+    segment += ch;
+  }
+
+  if (segment.length > 0) out += transform(segment);
+  return out;
+}
+
+/**
  * Mermaid writes an edge label two ways. Rewriting `A -- yes --> B` into
- * `A -->|yes| B` lets the splitter handle one form.
+ * `A -->|yes| B` lets the splitter handle one form without touching quoted labels.
  */
 export function normalizeEdgeLabels(line: string): string {
-  return line
-    .replace(/--\s+([^->|]+?)\s+-->/g, "-->|$1|")
-    .replace(/-\.\s*([^.|>]+?)\s*\.->/g, "-.->|$1|")
-    .replace(/==\s+([^=|>]+?)\s+==>/g, "==>|$1|");
+  return mapOutsideDoubleQuotes(line, (segment) =>
+    segment
+      .replace(/--\s+([^->|]+?)\s+-->/g, "-->|$1|")
+      .replace(/-\.\s*([^.|>]+?)\s*\.->/g, "-.->|$1|")
+      .replace(/==\s+([^=|>]+?)\s+==>/g, "==>|$1|"),
+  );
 }
 
 function stripQuotes(value: string): string {
@@ -98,6 +182,31 @@ interface Split {
   operators: { style: EdgeStyle; arrow: boolean; label: string | null }[];
 }
 
+function findNextOperator(rest: string): { index: number; op: (typeof OPERATORS)[number] } | null {
+  let inDoubleQuote = false;
+  let escaped = false;
+
+  for (let i = 0; i < rest.length; i += 1) {
+    const ch = rest[i];
+    if (inDoubleQuote) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inDoubleQuote = false;
+      continue;
+    }
+    if (ch === '"') {
+      inDoubleQuote = true;
+      continue;
+    }
+    for (const op of OPERATORS) {
+      if (rest.startsWith(op.token, i)) {
+        return { index: i, op };
+      }
+    }
+  }
+  return null;
+}
+
 /** Splits `A -->|yes| B --> C` into its nodes and the operators between them. */
 export function splitChain(line: string): Split | null {
   const parts: string[] = [];
@@ -105,14 +214,7 @@ export function splitChain(line: string): Split | null {
   let rest = line;
 
   for (;;) {
-    let best: { index: number; op: (typeof OPERATORS)[number] } | null = null;
-    for (const op of OPERATORS) {
-      const index = rest.indexOf(op.token);
-      if (index < 0) continue;
-      if (!best || index < best.index || (index === best.index && op.token.length > best.op.token.length)) {
-        best = { index, op };
-      }
-    }
+    const best = findNextOperator(rest);
     if (!best) break;
 
     parts.push(rest.slice(0, best.index));
@@ -135,7 +237,7 @@ export function splitChain(line: string): Split | null {
 }
 
 export function parseFlowchart(source: string): Flowchart | null {
-  const lines = source.split("\n");
+  const lines = splitFlowchartStatements(source);
   let direction: Direction | null = null;
   const nodes = new Map<string, FlowNode>();
   const edges: FlowEdge[] = [];
@@ -150,7 +252,7 @@ export function parseFlowchart(source: string): Flowchart | null {
   };
 
   for (const original of lines) {
-    const line = original.replace(/%%.*$/, "").trim();
+    const line = original.trim();
     if (line.length === 0) continue;
 
     const header = HEADER.exec(line);

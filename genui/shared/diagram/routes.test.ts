@@ -72,3 +72,33 @@ it("keeps undirected links plain and marks self-loops as return edges without cl
     }
   }
 });
+
+it("parses multi-line double-quoted node labels and ignores arrows/comments inside quotes", () => {
+  const multiLine = [
+    "flowchart LR",
+    '  S1["一、开篇定调',
+    "P01–P02",
+    '目标 + 2026→2027"] --> S2["二、为什么做',
+    "P03–P05",
+    '现状 --> 升级"] %% trailing comment',
+    '  S2 --> S3["三、方案架构',
+    '100%% 覆盖 --- 闭环"]',
+    "  S3 --> S4[User's review]",
+  ].join("\n");
+
+  const chart = parseFlowchart(multiLine)!;
+  expect(chart).not.toBeNull();
+  expect(chart.direction).toBe("LR");
+  expect(chart.skipped).toEqual([]);
+  expect(chart.nodes.map((n) => n.id)).toEqual(["S1", "S2", "S3", "S4"]);
+  expect(chart.nodes[0].label).toBe("一、开篇定调\nP01–P02\n目标 + 2026→2027");
+  expect(chart.nodes[1].label).toBe("二、为什么做\nP03–P05\n现状 --> 升级");
+  expect(chart.nodes[2].label).toBe("三、方案架构\n100%% 覆盖 --- 闭环");
+  expect(chart.nodes[3].label).toBe("User's review");
+  expect(chart.edges.map((e) => `${e.from}->${e.to}`)).toEqual(["S1->S2", "S2->S3", "S3->S4"]);
+
+  const layout = layoutFlowchart(chart);
+  expect(layout.nodes).toHaveLength(4);
+  expect(layout.nodes[0].height).toBeGreaterThan(50);
+  expect(layout.edges).toHaveLength(3);
+});

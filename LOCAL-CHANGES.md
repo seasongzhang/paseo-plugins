@@ -12,6 +12,8 @@
 
 ## genui
 
+- **流程图支持引号内多行节点标签（2026-12-28）**：`shared/diagram/flowchart.ts` 原先直接按 `source.split("\n")` 拆行、且 `splitChain`/`normalizeEdgeLabels` 未跳过双引号内部，导致 Mermaid 节点标签含字面换行（如 `S1["第一行\n第二行"]`）或引号内含箭头/`%%` 时被腰斩，全部跳过并退回成灰色源码框（手机与桌面端同受影响）。新增 `splitFlowchartStatements`（仅在双引号外按换行拆句与去 `%%` 注释）及双引号感知的 `findNextOperator`/`mapOutsideDoubleQuotes`，保留原有单引号撇号（如 `User's`）兼容。测试：`shared/diagram/routes.test.ts` 新增多行中文标签与引号内箭头/注释用例，vitest 43 文件 365 passed，`tsc --noEmit` 通过。
+
 - **按主机提供时间线嵌入组件（2026-12-25）**。按主机目录返回的本机 ID 注册各自绑定 RPC 的 Fence。图表插件订阅注册变化，支持后加载及热重载。保持 Tasks 原有接口。
 
 - **流程图路线高亮与回流标记（2026-12-23；2026-12-27 合并上游 v0.4.1 收敛）**：`Diagram` 支持 `routes` 命名路径（按空格分隔的完整节点序列高亮，回流时重复列出节点），并在 `flowchart.ts` 保留紧凑虚线条件语法（`-.文字.->`）；`layout.ts` 在合并上游 v0.4.1 后采用上游的 CJK 宽度测算、三遍分层绘制（线/箭头/标签）、`separateLabels` 与 `PopOut` 缩放弹窗，仅保留最小 `returnEdge` 标记供 `diagram.tsx` 用橙色（`#d97706`）区分回流边与高亮路径。测试：`shared/diagram/routes.test.ts` 与上游 `layout.test.ts` 同过（vitest 43 文件 364 passed）。
