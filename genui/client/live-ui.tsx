@@ -17,6 +17,7 @@ import type { Action, Diagnostic, Value } from "../shared/core/types";
 import type { GenUiBlockData, GenUiTextData } from "../shared/rpc";
 import { useAudioLoader, useImageLoader, useLoadedData, useTextLoader, type FileScope } from "./loaders";
 import { appTitle } from "../shared/logic/app-title";
+import { extractHtmlFilePaths, isHtmlFilePath } from "../shared/html-links";
 import { composeReply } from "../shared/logic/reply";
 import { RenderNodes } from "./render";
 import { clearQueue, queueOf, setQueued as setQueuedFor, useReplyQueue } from "./reply-queue";
@@ -555,11 +556,35 @@ export function SpecBlockView({
   );
 }
 
+interface HtmlPreviewBridgeRegistry {
+  apiVersion: 1;
+  hosts: Map<string, (req: { path: string; cwd?: string }) => void>;
+  fallback: ((req: { path: string; cwd?: string }) => void) | null;
+}
+
+const HTML_PREVIEW_BRIDGE_GLOBAL = "__beautifulChatHtmlPreviewV1";
+
+function openHtmlViaBridge(
+  serverId: string | undefined,
+  path: string,
+  cwd?: string,
+): boolean {
+  const reg = (globalThis as unknown as Record<string, HtmlPreviewBridgeRegistry | undefined>)[
+    HTML_PREVIEW_BRIDGE_GLOBAL
+  ];
+  if (!reg || reg.apiVersion !== 1) return false;
+  const handler = (serverId ? reg.hosts.get(serverId) : undefined) ?? reg.fallback;
+  if (!handler) return false;
+  handler({ path, cwd });
+  return true;
+}
+
 export function TimelineBlockItem({
   agentId,
   item,
   timestamp,
   theme,
+  host,
   layout,
   playAudio,
   workspaceLayout,
@@ -572,6 +597,9 @@ export function TimelineBlockItem({
   const toast = useToast();
   const openFile = useCallback(
     (path: string, line?: number) => {
+      if (layout.platform !== "web" && isHtmlFilePath(path)) {
+        if (openHtmlViaBridge(host.id, path, agent?.cwd ?? undefined)) return true;
+      }
       try {
         if (openWorkspaceFile(path, line, agent, workspaceLayout)) return true;
         toast.error("Could not open the file. Check the path and workspace.");
@@ -580,7 +608,7 @@ export function TimelineBlockItem({
       }
       return false;
     },
-    [agent, workspaceLayout, toast],
+    [agent, host.id, layout.platform, workspaceLayout, toast],
   );
   const { language, code, complete, fenceIndex, messageId } = item.data;
   const stateKey = `paseo.genui:${agentId}:${messageId ?? timestamp.getTime()}:${fenceIndex}`;
@@ -603,7 +631,7 @@ export function TimelineBlockItem({
       stateKey={stateKey}
       scope={{ agentId }}
       send={send}
-      openFile={layout.platform === "web" ? openFile : null}
+      openFile={openFile}
       playAudio={playAudio}
       theme={theme}
       compact={layout.compact}
@@ -613,15 +641,52 @@ export function TimelineBlockItem({
 }
 
 export function TimelineTextItem({
+  agentId,
   item,
   theme,
+  host,
   layout,
 }: PluginTimelineItemProps<GenUiTextData>) {
   const revealed = useRevealedText(item.data.text, item.data.phase ?? "complete");
+  const cwd = useAgent(agentId, (agent) => agent.cwd);
+  const htmlFiles = useMemo(
+    () => (layout.platform !== "web" && item.data.phase !== "streaming" ? extractHtmlFilePaths(revealed) : []),
+    [item.data.phase, layout.platform, revealed],
+  );
   // Paseo's own renderer and testID give this text the host's links, selection and copy, and plugin styles such as Chat Polish.
   return (
     <View testID="assistant-message">
       <Markdown>{revealed}</Markdown>
+      {htmlFiles.length > 0 ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+          {htmlFiles.map((file) => (
+            <Pressable
+              key={file.path}
+              accessibilityRole="button"
+              accessibilityLabel={`全屏预览 ${file.name}`}
+              onPress={() => {
+                openHtmlViaBridge(host.id, file.path, cwd ?? undefined);
+              }}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                borderRadius: 8,
+                backgroundColor: theme.colors.surface2,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderColor: theme.colors.border,
+              }}
+            >
+              <Icon name="Maximize2" size={12} color={theme.colors.accent} />
+              <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: "600" }}>
+                全屏预览 {file.name}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
     </View>
   );
 }

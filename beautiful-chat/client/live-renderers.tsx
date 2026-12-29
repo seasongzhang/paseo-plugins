@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import * as pluginClient from "@getpaseo/plugin/client";
 import { useAgent, usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { useRevealedText } from "@getpaseo/plugin/client/react-native";
@@ -17,7 +17,9 @@ import { markLocalPathHost, pathContextProps } from "./components/path-link-menu
 import { promptRowAnchor } from "./components/prompt-anchor";
 import { surfaceProps } from "./components/view-props";
 import { agentSurfaceProps, useSelectionActions } from "./components/selection-actions";
+import { openCrossPluginHtmlPreview } from "./components/html-preview-modal";
 import { openInWorkspaceFilePanel, useOptionalToast } from "./components/workspace-file-open";
+import { isHtmlPreviewPath } from "../shared/html-preview-rpc";
 import { usePointerGlow } from "./components/glow";
 import { useFrostedGlass } from "./components/frosted";
 import type { TurnUsage } from "./components/user-message";
@@ -67,6 +69,7 @@ export function LiveToolCallRenderer({
   agentId,
   item,
   theme,
+  host,
   layout,
   timestamp,
 }: PluginTimelineItemProps<LiveToolCallPayload>) {
@@ -108,6 +111,9 @@ export function LiveToolCallRenderer({
   // daemon shell reveal on older hosts and surface any failure via toast.
   const handleRevealPath = useCallback(
     (path: string) => {
+      if (Platform.OS !== "web" && isHtmlPreviewPath(path)) {
+        if (openCrossPluginHtmlPreview(host.id, path, cwd ?? undefined)) return;
+      }
       if (openInWorkspaceFilePanel(workspaceId, path, cwd)) return;
       void revealPath({ cwd: cwd ?? "", path, agentId })
         .then((result) => {
@@ -118,7 +124,7 @@ export function LiveToolCallRenderer({
           toast?.error(`Could not open ${path}: ${message}`);
         });
     },
-    [agentId, cwd, revealPath, toast, workspaceId],
+    [agentId, cwd, host.id, revealPath, toast, workspaceId],
   );
 
   // Only a read or write of an image asks the daemon for bytes; the hook
@@ -325,6 +331,7 @@ export function LiveAssistantRenderer({
   agentId,
   item,
   theme,
+  host,
   timestamp,
 }: PluginTimelineItemProps<LiveAssistantPayload>) {
   useMarkLocalPathHost();
@@ -345,6 +352,9 @@ export function LiveAssistantRenderer({
   const toast = useOptionalToast();
   const revealFile = useCallback(
     (path: string) => {
+      if (Platform.OS !== "web" && isHtmlPreviewPath(path)) {
+        if (openCrossPluginHtmlPreview(host.id, path, cwd ?? undefined)) return;
+      }
       if (openInWorkspaceFilePanel(workspaceId, path, cwd)) return;
       void revealPath({ cwd: cwd ?? "", path, agentId })
         .then((result) => {
@@ -355,7 +365,7 @@ export function LiveAssistantRenderer({
           toast?.error(`Could not open ${path}: ${message}`);
         });
     },
-    [agentId, cwd, revealPath, toast, workspaceId],
+    [agentId, cwd, host.id, revealPath, toast, workspaceId],
   );
 
 

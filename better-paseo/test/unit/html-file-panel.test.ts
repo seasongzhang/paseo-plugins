@@ -58,3 +58,29 @@ it.each(["web", "ios", "android"])("passes large HTML unchanged to the sandbox o
   act(() => renderer.update(element()));
   expect(JSON.stringify(renderer.toJSON())).toContain("read failed");
 });
+
+it("opens and closes full-screen preview modal with zoom script injected", () => {
+  const addFilePanel = vi.fn((_panel: { Component: React.ComponentType<any> }) => vi.fn());
+  platform.__rnMockOS = "android";
+  registerHtmlFilePanel({ addFilePanel });
+  const panel = addFilePanel.mock.calls[0]![0];
+  read.mockReturnValue({ status: "ready", text: "<html><body><h1>Slide</h1></body></html>" });
+  const file = { size: 120, watch: () => vi.fn() };
+  act(() => {
+    renderer = TestRenderer.create(
+      React.createElement(panel.Component, {
+        file,
+        params: { path: "reports/deck.html" },
+        theme: { colors: {} },
+      }),
+    );
+  });
+  expect(renderer.root.findAllByProps({ testID: "html-file-fullscreen-frame" })).toHaveLength(0);
+  // Pressable[2] is the Full screen button
+  act(() => {
+    renderer.root.findAllByType(Pressable)[2]!.props.onPress();
+  });
+  const fsFrame = renderer.root.findByProps({ testID: "html-file-fullscreen-frame" });
+  expect(fsFrame.props.html).toContain("bp-html-fs-zoom");
+  expect(fsFrame.props.html).toContain("<h1>Slide</h1>");
+});

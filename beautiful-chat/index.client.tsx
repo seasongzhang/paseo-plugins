@@ -9,6 +9,7 @@ import { installShimmer } from "./client/components/shimmer";
 import { installPointerGlow } from "./client/components/glow";
 import { installHostNoticeStyle } from "./client/components/host-notice";
 import { installChatFind } from "./client/components/chat-find";
+import { HtmlPreviewHost } from "./client/components/html-preview-modal";
 import {
   installPathLinkMenu,
   markLocalPathHost,
@@ -112,6 +113,13 @@ export default function contribute(client: PluginClientContext) {
       ? client.addComposerItem({
           id: "path-host-locality",
           Component: PathHostLocalityObserver,
+        })
+      : () => {};
+  const removeHtmlPreviewHost =
+    typeof client.addComposerItem === "function"
+      ? client.addComposerItem({
+          id: "html-preview-modal",
+          Component: HtmlPreviewHost,
         })
       : () => {};
   // Let "Add to chat" target the owning agent's composer via Paseo's SDK.
@@ -478,6 +486,7 @@ export default function contribute(client: PluginClientContext) {
     removeNoticeStyle();
     removeChatFind();
     removeHostLocalityObserver();
+    removeHtmlPreviewHost();
     removePathLinkMenu();
     removeSelectionActions();
     removeWorkspaceFileClient();

@@ -12,6 +12,8 @@
 
 ## genui
 
+- **手机端 HTML 报告一键全屏预览入口（2026-12-29）**：新增 `shared/html-links.ts`（`extractHtmlFilePaths` / `isHtmlFilePath`，自动提取回复正文与「文件清单」中的本地 `.html`/`.htm` 路径并忽略 HTTP(S) 链接与 `//` 协议相对链接）；`client/live-ui.tsx` 在非 Web 移动端放开 `<File>` 芯片点击并在 `TimelineTextItem` 下方自动生成紧凑的「全屏预览 xxx.html」按钮，经全局宿主桥 `globalThis.__beautifulChatHtmlPreviewV1` 调用 `beautiful-chat` 的 E2EE 全屏预览弹窗。测试：新增 `shared/html-links.test.ts`，vitest 44 文件 367 passed，`tsc --noEmit` 通过。
+
 - **流程图支持引号内多行节点标签（2026-12-28）**：`shared/diagram/flowchart.ts` 原先直接按 `source.split("\n")` 拆行、且 `splitChain`/`normalizeEdgeLabels` 未跳过双引号内部，导致 Mermaid 节点标签含字面换行（如 `S1["第一行\n第二行"]`）或引号内含箭头/`%%` 时被腰斩，全部跳过并退回成灰色源码框（手机与桌面端同受影响）。新增 `splitFlowchartStatements`（仅在双引号外按换行拆句与去 `%%` 注释）及双引号感知的 `findNextOperator`/`mapOutsideDoubleQuotes`，保留原有单引号撇号（如 `User's`）兼容。测试：`shared/diagram/routes.test.ts` 新增多行中文标签与引号内箭头/注释用例，vitest 43 文件 365 passed，`tsc --noEmit` 通过。
 
 - **按主机提供时间线嵌入组件（2026-12-25）**。按主机目录返回的本机 ID 注册各自绑定 RPC 的 Fence。图表插件订阅注册变化，支持后加载及热重载。保持 Tasks 原有接口。
@@ -25,6 +27,8 @@
 - 测试：`shared/genui.test.ts` 新增先后顺序用例。
 
 ## better-paseo
+
+- **HTML 文件面板新增全屏弹窗与自适应缩放（2026-12-29）**：`client/details/html-file-panel.tsx` 在既有「预览 / 源代码」右侧新增「全屏」按钮，弹出覆盖整屏的 React Native `Modal`（含「适应」屏宽自动缩放、`35%–300%` 步进/双指捏合缩放、预览/源码切换与关闭），保留行内预览与按钮顺序零回归。测试：`test/unit/html-file-panel.test.ts` 新增全屏弹窗与缩放脚本注入用例，`tsc --noEmit` 通过。
 
 - **打开最早待查看会话时自动滚至最后提问顶部（2026-12-27）**：在 `⇧⌘U`（`tasks.open-oldest-review`）跳转后，并行调用目标主机 `timeline.refetch` 读取最后一条 `user_message`（`clientMessageId`、`messageId`、`seqStart` 与归一化 `textSnippet`；必要时按 `hasOlder` 最多向前翻 4 页）；`client/web.ts` 新增 `captureChatDomSnapshot`、`cancelPendingPromptScroll`、`scheduleScrollToLastUserPrompt`（`Platform.OS === "web"` 守卫，全局 `globalThis.__betterPaseoPromptScrollV1` 互抢取消）。通过 `[data-message-id]` → `textSnippet` → 切换后末尾 `[data-testid="user-message"]` 三级定位，并在减少 `scrollTop` 前先在 `[data-testid="agent-chat-scroll"]` 派发合成 `wheel`（`deltaY < 0`）解除 Paseo 0.22 `followOutput` 吸底，将最后提问对齐至视口顶部 `8px`（稳定 420ms 后退出，覆盖 Paseo 200ms 延迟吸底）；遇虚拟化未挂载时尝试点击 `chat-outline-tick-${seq}` 或分步上滑。任何真实用户 `wheel`、`pointerdown`、`touchstart` 或方向/翻页键立即取消。`params.ts` 与 `board-screen.tsx` 新增 `BoardOpenTarget.onOpened` 回调。测试：`tasks-open-oldest-review.test.tsx` 13 passed，`tsc --noEmit` 通过，DOM/隐私审计 clean。
 
@@ -47,6 +51,8 @@
 - **2026-12-27 合并上游 v0.18.0 + `#36`（`02eedfb2`）**：上游 `#36` 已正式修复 `remaining_fraction` 超界（`[0, 1]` 夹取）问题，本地补丁已退役移除，当前代码与上游 `02eedfb2` 完全一致（保留为目录源 fork 便于统一版本管理与双机自动同步）。
 
 ## beautiful-chat
+
+- **手机端跨目录全屏 E2EE HTML 预览（2026-12-29）**：新增服务端白名单 RPC `file.html_preview`（`shared/html-preview-rpc.ts` + `index.server.ts`，经 `realpath` 后严格限定 `.html`/`.htm` 且 ≤20 MiB，全程走 Paseo 原生 E2EE 通道、不暴露公网 HTTP）；新增 `client/components/html-preview-modal.tsx`（经 `addComposerItem` 挂载零日常 UI 的 `HtmlPreviewHost` 并按 `host.id` 发布跨插件桥 `globalThis.__beautifulChatHtmlPreviewV1`，内置宽屏报告/1600×900 演示稿自动适应屏宽、`35%–300%` 步进与双指捏合缩放、源码/预览切换）；`client/live-renderers.tsx` 在移动端点击任意 `.html`/`.htm` 链接（含 `paw` 跨工作区路径）直接拉起全屏弹窗，桌面端保持原交互不变。测试：新增 `test/html-preview.test.cjs`（含符号链接绕过 `.env` 拦截验证），全套 157 passed，`tsc --noEmit` 通过。
 
 - **文档链接修饰键点击交互（2026-12-27）**：在 `client/components/path-link-menu.ts` 新增跨主机单一 `window` 捕获阶段 `click` 调度器（`globalThis.__beautifulChatPathModClickV2`，带 `handlerVersion` 升级保护），统一覆盖 Paseo 原生 Markdown 链接、`paseo-chat-polish` 文件芯片（`[data-cp-file-src]`）、`genui` `<File>` 与 `beautiful-chat` `[data-bcpath]`：① `⌘ + 左键`（`metaKey`）直接用系统默认应用打开文档/代码/报告/媒体（`shared/path-open-policy.ts` 新增 `isExecutableOpenPath`，仅 `.app`/`.sh`/`.command`/`.pkg`/`.dmg`/`.exe` 等可执行类型仍弹安全确认；经 `check: true` 解析符号链接后免弹窗打开）；② `⌥ + ⌘ + 左键`（`metaKey + altKey`）直接打开文件所在目录并在访达中高亮定位（`index.server.ts` 同步支持 `open`/`reveal` 剥离 `#L`/`:行号` 选择器，目录目标直接 `open`，并记录结构化 `[beautiful-chat] file.reveal` 日志）；③ 普通左键与 `http:`/`https:`/`mailto:`/`paseo:`/内部路由完全不受影响。多机连接时（Paseo 0.22 未向插件暴露 `useIsLocalDaemon` 且 `useHosts()` 不含连接类型），通过 `PathHostLocalityObserver`（`client.addComposerItem` 不可见观察者）+ `hosts.list()` 收集主机名称，首次修饰键点击弹出一次性「选择当前电脑」菜单并写入该端本地 `localStorage["bc:preferred-open-host"]`（右键路径菜单亦可随时切换）；此后访问远端会话中已同步到本机的路径时自动优先在本机探测并打开/定位，本机不存在再回退远端。测试：新增 `test/path-modifier-click.test.cjs`（8 用例），全套 154 passed，`tsc --noEmit` 通过。
 - **纳入（2026-12-21）**：用户选「beautiful-chat 主导聊天」（方案 B）；作为第 5 个 fork 纳入本仓库，基于上游 v0.5.1（`2e6673d5`）。

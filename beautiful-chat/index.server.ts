@@ -1,8 +1,13 @@
-import { open, stat, type FileHandle } from "node:fs/promises";
-import { isAbsolute, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { open, readFile, realpath, stat, type FileHandle } from "node:fs/promises";
+import { basename, isAbsolute, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { revealPathRpc, stripSelector } from "./shared/file-rpc";
+import {
+  htmlPreviewRpc,
+  isHtmlPreviewPath,
+  MAX_HTML_PREVIEW_BYTES,
+} from "./shared/html-preview-rpc";
 import { type HighlightLine, type HighlightToken, highlightRpc } from "./shared/highlight-rpc";
 import { imageRpc } from "./shared/image-rpc";
 import { presentationSettings } from "./shared/settings";
@@ -449,6 +454,58 @@ export default function contribute(server: PluginServerContext) {
         ...empty,
         error: error instanceof Error ? error.message : String(error),
       };
+    }
+  });
+
+  server.handle(htmlPreviewRpc, async (input) => {
+    const empty = { html: null, path: null, name: null, bytes: null };
+    const raw = input.path.trim();
+    if (!raw) return { ...empty, error: "No path" };
+    if (!isHtmlPreviewPath(raw)) {
+      return { ...empty, error: "Only .html/.htm files can be previewed" };
+    }
+
+    let cleaned = raw;
+    if (/^file:\/\//i.test(cleaned)) {
+      try {
+        cleaned = fileURLToPath(cleaned.split(/[?#]/, 1)[0] ?? cleaned);
+      } catch {
+        cleaned = decodeURIComponent(cleaned.replace(/^file:\/\/(?:localhost)?/i, ""));
+      }
+    }
+    cleaned = stripSelector(cleaned).split(/[?#]/, 1)[0] ?? "";
+    if (!cleaned) return { ...empty, error: "No path" };
+    if (!isAbsolute(cleaned) && !input.cwd) {
+      return { ...empty, error: "Relative path requires working directory" };
+    }
+
+    const resolvedTarget = isAbsolute(cleaned) ? cleaned : resolve(input.cwd, cleaned);
+    try {
+      const realTarget = await realpath(resolvedTarget);
+      if (!isHtmlPreviewPath(realTarget)) {
+        return { ...empty, error: "Resolved target is not an .html/.htm file" };
+      }
+      const entry = await stat(realTarget);
+      if (!entry.isFile()) return { ...empty, error: "Not a file" };
+      if (entry.size > MAX_HTML_PREVIEW_BYTES) {
+        return {
+          ...empty,
+          path: realTarget,
+          name: basename(realTarget),
+          bytes: entry.size,
+          error: "HTML preview supports files up to 20 MiB",
+        };
+      }
+      const html = await readFile(realTarget, "utf8");
+      return {
+        html,
+        path: realTarget,
+        name: basename(realTarget),
+        bytes: entry.size,
+        error: null,
+      };
+    } catch (error) {
+      return { ...empty, error: error instanceof Error ? error.message : String(error) };
     }
   });
 
